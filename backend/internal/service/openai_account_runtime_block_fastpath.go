@@ -248,12 +248,20 @@ func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccount(account *A
 	return s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, nil, nil)
 }
 
-func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account *Account, statusCode int, shouldDisable bool, headers http.Header, responseBody []byte) bool {
+// isOpenAIOAuthTransient429 reports an OpenAI OAuth 429 that is not quota
+// exhaustion (for example "Codex is at capacity"). It does not depend on the
+// account-level retry window, so the final client response stays consistent
+// even after the window has expired and the account was parked.
+func isOpenAIOAuthTransient429(account *Account, statusCode int, shouldDisable bool, headers http.Header, responseBody []byte) bool {
 	if shouldDisable || statusCode != http.StatusTooManyRequests || !isOpenAIOAuthAccount(account) || account.IsShadow() {
 		return false
 	}
 	disposition, _ := classifyOpenAICreditsAware429(account, headers, responseBody)
-	if disposition != openAIOAuth429Transient {
+	return disposition == openAIOAuth429Transient
+}
+
+func (s *OpenAIGatewayService) shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account *Account, statusCode int, shouldDisable bool, headers http.Header, responseBody []byte) bool {
+	if !isOpenAIOAuthTransient429(account, statusCode, shouldDisable, headers, responseBody) {
 		return false
 	}
 	// markOpenAIOAuth429RateLimited parks the account once the window expires.

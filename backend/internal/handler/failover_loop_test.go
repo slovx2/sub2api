@@ -70,8 +70,11 @@ func TestSameAccountRetryAllowedUsesDeadlineInsteadOfPoolCount(t *testing.T) {
 		RetryableOnSameAccount:   true,
 		SameAccountRetryDeadline: time.Now().Add(time.Minute),
 	}
-	require.True(t, sameAccountRetryAllowed(err, 100, 0))
-	require.True(t, sameAccountRetryAllowed(err, 100, maxSameAccountRetries))
+	// 截止时间窗口不受普通池模式次数（0 或 3）限制，但受每请求的同号上限约束。
+	require.True(t, sameAccountRetryAllowed(err, maxDeadlineSameAccountRetries-1, 0))
+	require.True(t, sameAccountRetryAllowed(err, maxDeadlineSameAccountRetries-1, maxSameAccountRetries))
+	require.False(t, sameAccountRetryAllowed(err, maxDeadlineSameAccountRetries, maxSameAccountRetries))
+	require.False(t, sameAccountRetryAllowed(err, 100, maxSameAccountRetries))
 	err.SameAccountRetryDeadline = time.Now().Add(-time.Second)
 	require.False(t, sameAccountRetryAllowed(err, 0, 100))
 }

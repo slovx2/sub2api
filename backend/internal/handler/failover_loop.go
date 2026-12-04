@@ -49,6 +49,10 @@ const (
 	// 取值与 maxAccountSwitches 默认值一致：混合定价的大分组仍有充分重选机会，
 	// 同时把整池越线时的无谓选号开销限制在常数级。
 	maxProfitVetoAttempts = 10
+	// maxDeadlineSameAccountRetries 单次请求在同一账号上按截止时间窗口（OpenAI OAuth 429）
+	// 重试的次数上限。账号级窗口会被该账号上任意一次成功重新开启，单靠窗口不能结束
+	// 单个请求的重试；OAuth 429 的重试间隔最长 8s，15 次约等于 2 分钟。超过后换号。
+	maxDeadlineSameAccountRetries = 15
 )
 
 // profitVetoExhaustedMessage 是利润否决次数耗尽时返回给客户端的文案。
@@ -95,9 +99,12 @@ func sameAccountRetryAllowed(failoverErr *service.UpstreamFailoverError, retryCo
 		return retryCount < retryLimit
 	}
 	// OAuth 429 explicitly opts into a deadline window. It is intentionally not
-	// bounded by the ordinary/default pool retry count.
+	// bounded by the ordinary/default pool retry count, but it still needs a
+	// request-local cap: the account-level window is re-armed by any success on
+	// the account (and by short fallback cooldowns), so without it one request
+	// could keep retrying the same account for as long as the client waits.
 	if !failoverErr.SameAccountRetryDeadline.IsZero() {
-		return true
+		return retryCount < maxDeadlineSameAccountRetries
 	}
 	return retryLimit > 0 && retryCount < retryLimit
 }
