@@ -584,6 +584,7 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		failoverErr.SameAccountRetryDeadline = s.openAIOAuth429RetryDeadline(account)
 		failoverErr.SameAccountRetryDelay = openAIOAuth429SameAccountRetryDelay(responseHeaders, failoverErr.SameAccountRetryDeadline)
 	}
+	failoverErr.OpenAIOAuthTransient429 = isOpenAIOAuthTransient429(account, statusCode, shouldDisable, classificationHeaders, responseBody)
 	return failoverErr
 }
 

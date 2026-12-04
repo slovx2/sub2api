@@ -1629,6 +1629,12 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 		h.anthropicStreamingAwareError(c, status, "api_error", message, streamStarted)
 		return
 	}
+	if failoverErr != nil && failoverErr.OpenAIOAuthTransient429 {
+		ensureOpenAIOAuthTransient429RetryAfter(c)
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
+		h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", openAIOAuthTransient429ClientMessage, streamStarted)
+		return
+	}
 	if failoverErr != nil && failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
@@ -3560,12 +3566,33 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 	h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 }
 
+const (
+	// openAIOAuthTransient429RetryAfter 上游没给 Retry-After 时，容量不足 503 建议的重试秒数。
+	openAIOAuthTransient429RetryAfter    = "10"
+	openAIOAuthTransient429ClientMessage = "Upstream capacity is temporarily unavailable, please retry later"
+)
+
+// ensureOpenAIOAuthTransient429RetryAfter 沿用已复制的上游 Retry-After；上游没给时填默认值。
+func ensureOpenAIOAuthTransient429RetryAfter(c *gin.Context) {
+	if strings.TrimSpace(c.Writer.Header().Get("Retry-After")) == "" {
+		c.Header("Retry-After", openAIOAuthTransient429RetryAfter)
+	}
+}
+
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr == nil {
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
 	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
+	if failoverErr.OpenAIOAuthTransient429 {
+		// 同号重试和换号都已用完：容量不足是可重试的服务端状态，按 503 返回并告诉
+		// 下游多久后重试，而不是让下游误以为是自身限流（429）。
+		ensureOpenAIOAuthTransient429RetryAfter(c)
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody), "")
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", openAIOAuthTransient429ClientMessage, streamStarted)
+		return
+	}
 	if failoverErr.IsOpenAIRequestBodyTooLarge() {
 		service.SetOpsUpstreamError(c, http.StatusRequestEntityTooLarge, service.OpenAIRequestBodyTooLargeClientMessage, "")
 		h.handleStreamingAwareError(
