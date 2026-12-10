@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 )
 
 // Forward forwards request to OpenAI API
@@ -41,6 +42,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	clearGrokResponsesClientToolMapping(c)
 	clearOpenAIResponsesClientToolMapping(c)
 	clearOpenAIResponsesNamespaceNames(c)
+	clearOpenAIStrippedStandaloneOutputs(c)
 	setCodexToolNameReverse(c, nil)
 	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
 		return nil, err
@@ -141,10 +143,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return nil, err
 		}
 	}
+	var strippedStandaloneOutputs []strippedStandaloneFunctionOutput
 	if shouldStripOpenAIResponsesInputNamespaces(account, wsDecision.Transport, passthroughEnabled) {
 		keepToolCallNamespaces := shouldKeepOpenAIResponsesToolCallNamespaces(
 			account, wsDecision.Transport, passthroughEnabled, compactPath, body,
 		)
+		if account.IsOpenAIApiKey() && !compactPath && !keepToolCallNamespaces {
+			strippedStandaloneOutputs = collectNamespacedStandaloneFunctionOutputs(body)
+			setOpenAIStrippedStandaloneOutputs(c, strippedStandaloneOutputs)
+		}
 		body, err = stripOpenAIResponsesInputNamespaces(body, keepToolCallNamespaces)
 		if err != nil {
 			setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")
@@ -1073,6 +1080,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	httpInvalidEncryptedContentRetryTried := false
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
+	standaloneFunctionOutputRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	for {
 		// Build upstream request
@@ -1191,6 +1199,30 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				reqBody = nil
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after %s (account: %s)", reason, account.Name)
 				continue
+			}
+			if !standaloneFunctionOutputRetryTried {
+				if retryBody, convertedCount, changed, retryErr := normalizeOpenAIAPIKeyStandaloneFunctionCallOutputRetryBody(
+					account, compactPath, resp.StatusCode, body, respBody, strippedStandaloneOutputs,
+				); retryErr != nil {
+					return nil, fmt.Errorf("normalize standalone function_call_output retry body: %w", retryErr)
+				} else if changed {
+					standaloneFunctionOutputRetryTried = true
+					body = retryBody
+					requestView = newOpenAIRequestView(body)
+					reqBody = nil
+					rejectedFieldRetryState.remember(body)
+					logger.FromContext(ctx).Info("openai.standalone_function_call_output_compat_retry",
+						zap.String("component", "service.openai_gateway"),
+						zap.Int64("account_id", account.ID),
+						zap.String("account_name", account.Name),
+						zap.String("model", upstreamModel),
+						zap.Bool("stream", reqStream),
+						zap.Bool("passthrough", false),
+						zap.Int("converted_count", convertedCount),
+						zap.Int("upstream_status", resp.StatusCode),
+					)
+					continue
+				}
 			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, respBody, compactModelFallbackRetried,

@@ -356,6 +356,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	standaloneFunctionOutputRetryTried := false
+	compactPath := isOpenAIResponsesCompactPath(c)
+	strippedStandaloneOutputs := openAIStrippedStandaloneOutputs(c)
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -400,6 +403,28 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				body = retryBody
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after %s (account: %s)", reason, account.Name)
 				continue
+			}
+			if !standaloneFunctionOutputRetryTried {
+				if retryBody, convertedCount, changed, retryErr := normalizeOpenAIAPIKeyStandaloneFunctionCallOutputRetryBody(
+					account, compactPath, resp.StatusCode, body, probeBody, strippedStandaloneOutputs,
+				); retryErr != nil {
+					return nil, fmt.Errorf("normalize passthrough standalone function_call_output retry body: %w", retryErr)
+				} else if changed {
+					standaloneFunctionOutputRetryTried = true
+					body = retryBody
+					rejectedFieldRetryState.remember(body)
+					logger.FromContext(ctx).Info("openai.standalone_function_call_output_compat_retry",
+						zap.String("component", "service.openai_gateway"),
+						zap.Int64("account_id", account.ID),
+						zap.String("account_name", account.Name),
+						zap.String("model", actualModel),
+						zap.Bool("stream", reqStream),
+						zap.Bool("passthrough", true),
+						zap.Int("converted_count", convertedCount),
+						zap.Int("upstream_status", resp.StatusCode),
+					)
+					continue
+				}
 			}
 			if !agentTaskRecoveryTried && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, probeBody) {
 				agentTaskRecoveryTried = true
