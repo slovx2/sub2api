@@ -241,4 +241,12 @@ describe('useModelWhitelist', () => {
       modelMappings: [{ from: 'gpt-latest', to: 'gpt-5.4' }]
     })
   })
+
+  it('openai 模型白名单与快捷预设包含 GPT-6.2 Sol / Astra 与 GPT-6.1 Terra', () => {
+    const models = getModelsByPlatform('openai')
+
+    expect(models).toContain('gpt-6.2-sol')
+    expect(models).toContain('gpt-6.2-astra')
+    expect(models).toContain('gpt-6.1-terra')
+  })
 })

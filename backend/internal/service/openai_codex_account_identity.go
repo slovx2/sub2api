@@ -273,3 +273,85 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 		}
 	}
 }
+
+const codexInstallationIDHeaderMaxLen = 128
+
+func sanitizeCodexInstallationIDHeaderValue(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" || len(val) > codexInstallationIDHeaderMaxLen {
+		return ""
+	}
+	for i := 0; i < len(val); i++ {
+		if val[i] < 0x20 || val[i] == 0x7f {
+			return ""
+		}
+	}
+	return val
+}
+
+func extractInstallationIDFromTurnMetadataJSON(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !gjson.Valid(raw) {
+		return ""
+	}
+	return sanitizeCodexInstallationIDHeaderValue(gjson.Get(raw, "installation_id").String())
+}
+
+// syncCodexInstallationIDHeaderFromBody 将已完成账号命名空间隔离（及可选指纹收敛）的
+// 请求体或 turn-metadata 中的 installation_id 同步回填到顶层 x-codex-installation-id 头。
+//
+// Codex 0.175.0+（#65183）会在所有带认证的 Responses HTTP/WS 请求上携带顶层
+// x-codex-installation-id 头，但客户端仅在目标为受信任 OpenAI 官方域名时发送，
+// 指向自定义反代域名时会省略该顶层头而仅保留请求体 client_metadata 中的值。
+// 因此在网关默认 off 模式下需由已完成隔离的体/头回填，保证发往上游的体头一致。
+func syncCodexInstallationIDHeaderFromBody(headers http.Header, account *Account, body []byte) {
+	if headers == nil || account == nil || !account.UsesOpenAICodexProtocol() {
+		return
+	}
+	if strings.TrimSpace(headers.Get("x-codex-installation-id")) != "" {
+		return
+	}
+	if len(body) > 0 && gjson.ValidBytes(body) {
+		if val := sanitizeCodexInstallationIDHeaderValue(gjson.GetBytes(body, "client_metadata.x-codex-installation-id").String()); val != "" {
+			headers.Set("x-codex-installation-id", val)
+			return
+		}
+		if val := extractInstallationIDFromTurnMetadataJSON(gjson.GetBytes(body, "client_metadata.x-codex-turn-metadata").String()); val != "" {
+			headers.Set("x-codex-installation-id", val)
+			return
+		}
+	}
+	if val := extractInstallationIDFromTurnMetadataJSON(headers.Get(openAIWSTurnMetadataHeader)); val != "" {
+		headers.Set("x-codex-installation-id", val)
+	}
+}
+
+// syncCodexInstallationIDHeaderFromMap 为已解码为 map 的 WS/HTTP 桥接路径提供同语义的
+// 顶层 x-codex-installation-id 回填，避免额外序列化。
+func syncCodexInstallationIDHeaderFromMap(headers http.Header, account *Account, reqBody map[string]any) {
+	if headers == nil || account == nil || !account.UsesOpenAICodexProtocol() {
+		return
+	}
+	if strings.TrimSpace(headers.Get("x-codex-installation-id")) != "" {
+		return
+	}
+	if reqBody != nil {
+		if cm, ok := reqBody["client_metadata"].(map[string]any); ok && cm != nil {
+			if raw, ok := cm["x-codex-installation-id"].(string); ok {
+				if val := sanitizeCodexInstallationIDHeaderValue(raw); val != "" {
+					headers.Set("x-codex-installation-id", val)
+					return
+				}
+			}
+			if raw, ok := cm[openAIWSTurnMetadataHeader].(string); ok {
+				if val := extractInstallationIDFromTurnMetadataJSON(raw); val != "" {
+					headers.Set("x-codex-installation-id", val)
+					return
+				}
+			}
+		}
+	}
+	if val := extractInstallationIDFromTurnMetadataJSON(headers.Get(openAIWSTurnMetadataHeader)); val != "" {
+		headers.Set("x-codex-installation-id", val)
+	}
+}

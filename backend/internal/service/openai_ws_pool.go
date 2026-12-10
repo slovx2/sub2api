@@ -85,6 +85,8 @@ type openAIWSAcquireRequest struct {
 
 type openAIWSHandshakeCompatibilityKey struct {
 	betaFeatures        string
+	codexExclude        string
+	codexExcludeFields  string
 	codexInstallationID string
 	sessionIDHyphen     string
 	sessionIDUnderscore string
@@ -2336,41 +2338,49 @@ func sameOpenAIWSPrewarmTarget(a, b openAIWSAcquireRequest) bool {
 		normalizeOpenAIWSHandshakeCompatibility(a.Account, a.Headers) == normalizeOpenAIWSHandshakeCompatibility(b.Account, b.Headers)
 }
 
-func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
-	features := make(map[string]struct{})
+func normalizeOpenAIWSCommaSeparatedHeader(headers http.Header, headerName string) string {
+	if headers == nil {
+		return ""
+	}
+	tokens := make(map[string]struct{})
 	for name, values := range headers {
-		if !strings.EqualFold(strings.TrimSpace(name), "x-codex-beta-features") {
+		if !strings.EqualFold(strings.TrimSpace(name), headerName) {
 			continue
 		}
 		for _, value := range values {
-			for _, feature := range strings.Split(value, ",") {
-				if feature = strings.TrimSpace(feature); feature != "" {
-					features[feature] = struct{}{}
+			for _, token := range strings.Split(value, ",") {
+				if token = strings.TrimSpace(token); token != "" {
+					tokens[token] = struct{}{}
 				}
 			}
 		}
 	}
-	if len(features) == 0 {
+	if len(tokens) == 0 {
 		return ""
 	}
-	normalized := make([]string, 0, len(features))
-	for feature := range features {
-		normalized = append(normalized, feature)
+	normalized := make([]string, 0, len(tokens))
+	for token := range tokens {
+		normalized = append(normalized, token)
 	}
 	sort.Strings(normalized)
 	return strings.Join(normalized, ",")
 }
 
+func normalizeOpenAIWSBetaFeatures(headers http.Header) string {
+	return normalizeOpenAIWSCommaSeparatedHeader(headers, "x-codex-beta-features")
+}
+
 func normalizeOpenAIWSHandshakeCompatibility(account *Account, headers http.Header) openAIWSHandshakeCompatibilityKey {
 	key := openAIWSHandshakeCompatibilityKey{
-		betaFeatures: normalizeOpenAIWSBetaFeatures(headers),
+		betaFeatures:       normalizeOpenAIWSBetaFeatures(headers),
+		codexExclude:       normalizeOpenAIWSCommaSeparatedHeader(headers, "x-codex-exclude"),
+		codexExcludeFields: normalizeOpenAIWSCommaSeparatedHeader(headers, "x-codex-exclude-stream-fields"),
+		// 新版 Codex 在认证 WS 握手头携带 x-codex-installation-id；无论是否开启指纹收敛，
+		// 都按该头隔离连接，避免握手头与后续请求体 client_metadata 产生跨身份矛盾。
+		codexInstallationID: normalizeOpenAIWSStableIdentityHeader(headers, "x-codex-installation-id"),
 	}
 	mode := activeCodexFingerprintMode(account)
-	if mode == codexFingerprintOff {
-		return key
-	}
-	key.codexInstallationID = normalizeOpenAIWSStableIdentityHeader(headers, "x-codex-installation-id")
-	if mode == codexFingerprintDevice {
+	if mode == codexFingerprintOff || mode == codexFingerprintDevice {
 		return key
 	}
 	key.sessionIDHyphen = normalizeOpenAIWSStableIdentityHeader(headers, "session-id")

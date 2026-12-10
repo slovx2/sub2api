@@ -794,6 +794,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
+	syncCodexInstallationIDHeaderFromBody(wsHeaders, account, firstPayload.payloadRaw)
 	baseAcquireReq := openAIWSAcquireRequest{
 		Account: account,
 		WSURL:   wsURL,
@@ -1940,6 +1941,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if updHdrErr != nil {
 				logOpenAIWSModeInfo("ingress_ws_update_headers_failed account_id=%d err=%v", account.ID, updHdrErr)
 			} else {
+				syncCodexInstallationIDHeaderFromBody(updatedHeaders, account, nextPayload.payloadRaw)
 				baseAcquireReq.Headers = updatedHeaders
 			}
 		}

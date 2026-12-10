@@ -451,8 +451,30 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		if resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account); rerr == nil && resolved != nil {
 			authAccount = resolved
 		}
+		// OpenAI: Runtime Auth 终态拒绝码无法通过原地重试或刷新原凭据修复，直接停调凭据账号。
+		if authAccount.Platform == PlatformOpenAI {
+			if denialCode, isRuntimeDenial := isOpenAIRuntimeAuthDenial(statusCode, headers, responseBody); isRuntimeDenial {
+				authErrHeader := extractOpenAIAuthorizationErrorHeader(headers)
+				msg := fmt.Sprintf("Runtime authorization denied (401, code=%s)", denialCode)
+				if authErrHeader != "" {
+					msg += " [auth_error=" + authErrHeader + "]"
+				}
+				if upstreamMsg != "" {
+					msg += ": " + upstreamMsg
+				}
+				slog.Warn(
+					"openai_401_runtime_auth_denial",
+					"account_id", authAccount.ID,
+					"error_code", denialCode,
+					"auth_error", authErrHeader,
+				)
+				s.handleAuthError(ctx, authAccount, msg)
+				shouldDisable = true
+				break
+			}
+		}
 		// OpenAI: token_invalidated / token_revoked 表示 token 被永久作废（非过期），直接标记 error
-		openai401Code := extractUpstreamErrorCode(responseBody)
+		openai401Code := extractOpenAIErrorCode(headers, responseBody)
 		if authAccount.Platform == PlatformOpenAI && (openai401Code == "token_invalidated" || openai401Code == "token_revoked") {
 			msg := "Token revoked (401): account authentication permanently revoked"
 			if upstreamMsg != "" {
@@ -561,18 +583,22 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		s.handleAuthError(ctx, account, msg)
 		shouldDisable = true
 	case 403:
+		authErrHeader := extractOpenAIAuthorizationErrorHeader(headers)
+		errorCode := extractOpenAIErrorCode(headers, responseBody)
 		logger.LegacyPrintf(
 			"service.ratelimit",
-			"[HandleUpstreamErrorRaw] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s upstream_msg=%s raw_body=%s",
+			"[HandleUpstreamErrorRaw] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s error_code=%s auth_error=%s upstream_msg=%s raw_body=%s",
 			account.ID,
 			account.Platform,
 			account.Type,
 			strings.TrimSpace(headers.Get("x-request-id")),
 			strings.TrimSpace(headers.Get("cf-ray")),
+			errorCode,
+			authErrHeader,
 			upstreamMsg,
 			truncateForLog(responseBody, 1024),
 		)
-		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
+		shouldDisable = s.handle403(ctx, account, upstreamMsg, headers, responseBody)
 	case 429:
 		s.handle429(ctx, account, headers, responseBody)
 		shouldDisable = false
@@ -1005,7 +1031,7 @@ func buildForbiddenErrorMessage(prefix string, upstreamMsg string, responseBody 
 // handle403 处理 403 Forbidden 错误
 // Antigravity 平台区分 validation/violation/generic 三种类型，均 SetError 永久禁用；
 // 其他平台保持原有 SetError 行为。
-func (s *RateLimitService) handle403(ctx context.Context, account *Account, upstreamMsg string, responseBody []byte) (shouldDisable bool) {
+func (s *RateLimitService) handle403(ctx context.Context, account *Account, upstreamMsg string, headers http.Header, responseBody []byte) (shouldDisable bool) {
 	if account.Platform == PlatformAntigravity {
 		return s.handleAntigravity403(ctx, account, upstreamMsg, responseBody)
 	}
@@ -1028,7 +1054,7 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	// 且 403 在 failover 状态集里会被逐账号重放——直接 SetError 会让一个坏请求/
 	// 一层坏代理连环永久禁用整组账号。走 HTML 豁免 + N 次累计 + 临时冷却。
 	if account.Platform == PlatformOpenAI || account.IsMultiProtocolAPIKey() {
-		return s.handleOpenAI403(ctx, account, upstreamMsg, responseBody)
+		return s.handleOpenAI403(ctx, account, upstreamMsg, headers, responseBody)
 	}
 	// 非 Antigravity 平台：保持原有行为
 	msg := buildForbiddenErrorMessage(
@@ -1041,7 +1067,7 @@ func (s *RateLimitService) handle403(ctx context.Context, account *Account, upst
 	return true
 }
 
-func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account, upstreamMsg string, responseBody []byte) (shouldDisable bool) {
+func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account, upstreamMsg string, headers http.Header, responseBody []byte) (shouldDisable bool) {
 	// 上游代理 / CDN 在请求到达 OpenAI API 之前就拦下时，回的是 HTML 403 页面而不是
 	// {"error":{...}} 结构化错误。这类响应描述的是「这条链路 / 这个端点被挡了」，
 	// 不构成账号凭据或权限失效的证据——例如无效的 /v1/responses 子路径（#5334）。
@@ -1073,12 +1099,51 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		return false
 	}
 
+	authErrHeader := extractOpenAIAuthorizationErrorHeader(headers)
+	if account.Platform == PlatformOpenAI {
+		// Runtime Auth 终态拒绝码（如 runtime_instance_revoked / runtime_instance_paused）
+		// 无法通过重试或刷新恢复，直接停调凭据账号并记录诊断头。
+		if denialCode, isRuntimeDenial := isOpenAIRuntimeAuthDenial(http.StatusForbidden, headers, responseBody); isRuntimeDenial {
+			authAccount := account
+			if resolved, rerr := resolveCredentialAccount(ctx, s.accountRepo, account); rerr == nil && resolved != nil {
+				authAccount = resolved
+			}
+			msg := fmt.Sprintf("Runtime authorization denied (403, code=%s)", denialCode)
+			if authErrHeader != "" {
+				msg += " [auth_error=" + authErrHeader + "]"
+			}
+			if upstreamMsg != "" {
+				msg += ": " + upstreamMsg
+			}
+			slog.Warn(
+				"openai_403_runtime_auth_denial",
+				"account_id", authAccount.ID,
+				"error_code", denialCode,
+				"auth_error", authErrHeader,
+			)
+			s.handleAuthError(ctx, authAccount, msg)
+			return true
+		}
+	}
+
 	msg := buildForbiddenErrorMessage(
 		"Access forbidden (403):",
 		upstreamMsg,
 		responseBody,
 		"account may be suspended or lack permissions",
 	)
+	if account.Platform == PlatformOpenAI && isOpenAIRequestAuthorizationDenied(http.StatusForbidden, headers, responseBody) {
+		slog.Warn(
+			"openai_403_request_authorization_denied",
+			"account_id", account.ID,
+			"auth_error", authErrHeader,
+			"upstream_message", upstreamMsg,
+		)
+		msg = "Request authorization denied (403, code=request_authorization_denied): " + msg
+	}
+	if authErrHeader != "" {
+		msg += " [auth_error=" + authErrHeader + "]"
+	}
 
 	if s.openAI403CounterCache == nil {
 		s.handleAuthError(ctx, account, msg)

@@ -17,10 +17,9 @@ const (
 	// openAICodexVersionSyncRepo 官方 Codex 客户端仓库。
 	openAICodexVersionSyncRepo = "openai/codex"
 	// openAICodexVersionSyncPerPage 回退路径单次拉取的 release 数量（主路径见
-	// fetchLatestStableVersion）。该仓库预发布极密集——0.145.0 与 0.146.0 之间隔着 20 多个
-	// alpha，实测 30 条里只有 2 条稳定版，第二条已排在第 26 位，因此这个页大小不能再往下调，
-	// 否则整页扫不到稳定版、同步会静默停更。
-	openAICodexVersionSyncPerPage = 30
+	// fetchLatestStableVersion）。该仓库预发布极密集——0.175.0 之后单版本周期即可积累
+	// 近 50 个 alpha；调至 GitHub API 单页上限 100，避免整页全是预发布导致回退扫描静默停更。
+	openAICodexVersionSyncPerPage = 100
 	// openAICodexVersionTagPrefix 客户端 release 的 tag 前缀（如 rust-v0.146.0）。
 	// 同仓库还有其他组件的 tag（如 rusty-v8-*），必须按前缀过滤，否则会同步到无关版本号。
 	openAICodexVersionTagPrefix = "rust-v"

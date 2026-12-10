@@ -37,6 +37,15 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		}
 	}
 
+	if openai.IsGPT62SolModelSpelling(normalized) {
+		return "gpt-6.2-sol"
+	}
+	if openai.IsGPT62AstraModelSpelling(normalized) {
+		return "gpt-6.2-astra"
+	}
+	if openai.IsGPT61TerraModelSpelling(normalized) {
+		return "gpt-6.1-terra"
+	}
 	if openai.IsGPT61SolModelSpelling(normalized) {
 		return "gpt-6.1-sol"
 	}

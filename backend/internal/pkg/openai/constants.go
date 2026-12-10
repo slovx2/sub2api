@@ -25,6 +25,9 @@ var DefaultModels = []Model{
 	{ID: "gpt-5.6", Object: "model", Created: 1780876800, OwnedBy: "openai", Type: "model", DisplayName: "GPT-5.6 (Sol)"},
 	{ID: "gpt-5.6-terra", Object: "model", Created: 1780876800, OwnedBy: "openai", Type: "model", DisplayName: "GPT-5.6 Terra"},
 	{ID: "gpt-5.6-luna", Object: "model", Created: 1780876800, OwnedBy: "openai", Type: "model", DisplayName: "GPT-5.6 Luna"},
+	{ID: "gpt-6.2-sol", Object: "model", Created: 1794873600, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Sol"},
+	{ID: "gpt-6.2-astra", Object: "model", Created: 1794873600, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Astra"},
+	{ID: "gpt-6.1-terra", Object: "model", Created: 1793232000, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.1 Terra"},
 	{ID: "gpt-6.1-sol", Object: "model", Created: 1790640000, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.1 Sol"},
 	{ID: "gpt-6-sol", Object: "model", Created: 1790035200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Sol"},
 	{ID: "gpt-6-luna", Object: "model", Created: 1790035200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Luna"},
@@ -151,7 +154,7 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 func CodexBaseInstructionsForModel(model string) string {
 	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
 	switch {
-	case IsGPT61SolModelSpelling(canonical):
+	case IsGPT62SolModelSpelling(canonical) || IsGPT61TerraModelSpelling(canonical) || IsGPT61SolModelSpelling(canonical):
 		var metadata struct {
 			ModelMessages struct {
 				InstructionsTemplate string `json:"instructions_template"`
@@ -161,7 +164,7 @@ func CodexBaseInstructionsForModel(model string) string {
 			panic(err)
 		}
 		return metadata.ModelMessages.InstructionsTemplate
-	case canonical == "gpt-6" || canonical == "gpt-6-astra" || strings.HasPrefix(canonical, "gpt-6-astra-"):
+	case IsGPT62AstraModelSpelling(canonical) || canonical == "gpt-6" || canonical == "gpt-6-astra" || strings.HasPrefix(canonical, "gpt-6-astra-"):
 		if v := strings.TrimSpace(instructionsGPT6Astra); v != "" {
 			return instructionsGPT6Astra
 		}
@@ -202,16 +205,35 @@ func IsGPT6SolOrLunaModelSpelling(model string) bool {
 // IsGPT61SolModelSpelling recognizes the published model and local effort/compact
 // spellings. Invalid effort suffixes remain identifiable for request validation.
 func IsGPT61SolModelSpelling(model string) bool {
+	return matchGPT6ModelSpelling(model, "gpt-6.1-sol")
+}
+
+// IsGPT61TerraModelSpelling recognizes gpt-6.1-terra and its local effort/compact spellings.
+func IsGPT61TerraModelSpelling(model string) bool {
+	return matchGPT6ModelSpelling(model, "gpt-6.1-terra")
+}
+
+// IsGPT62SolModelSpelling recognizes gpt-6.2-sol and its local effort/compact spellings.
+func IsGPT62SolModelSpelling(model string) bool {
+	return matchGPT6ModelSpelling(model, "gpt-6.2-sol")
+}
+
+// IsGPT62AstraModelSpelling recognizes gpt-6.2-astra and its local effort/compact spellings.
+func IsGPT62AstraModelSpelling(model string) bool {
+	return matchGPT6ModelSpelling(model, "gpt-6.2-astra")
+}
+
+func matchGPT6ModelSpelling(model, base string) bool {
 	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
-	if canonical == "gpt-6.1-sol" {
+	if canonical == base {
 		return true
 	}
-	suffix, ok := strings.CutPrefix(canonical, "gpt-6.1-sol-")
+	suffix, ok := strings.CutPrefix(canonical, base+"-")
 	if !ok {
 		return false
 	}
 	switch suffix {
-	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "openai-compact":
 		return true
 	default:
 		return false

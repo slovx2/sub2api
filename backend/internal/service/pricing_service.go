@@ -1539,6 +1539,33 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 		}
 	}
 
+	if openai.IsGPT62SolModelSpelling(model) {
+		if pricing, ok := s.pricingData["gpt-6.2-sol"]; ok {
+			return pricing
+		}
+		if pricing, ok := s.pricingData["gpt-6.1-sol"]; ok {
+			return pricing
+		}
+		return openAIGPT61SolFallbackPricing
+	}
+	if openai.IsGPT62AstraModelSpelling(model) {
+		if pricing, ok := s.pricingData["gpt-6.2-astra"]; ok {
+			return pricing
+		}
+		if pricing, ok := s.pricingData["gpt-6-astra"]; ok {
+			return pricing
+		}
+		return openAIGPT6AstraFallbackPricing
+	}
+	if openai.IsGPT61TerraModelSpelling(model) {
+		if pricing, ok := s.pricingData["gpt-6.1-terra"]; ok {
+			return pricing
+		}
+		if pricing, ok := s.pricingData["gpt-5.6-terra"]; ok {
+			return pricing
+		}
+		return openAIGPT56TerraFallbackPricing
+	}
 	if openai.IsGPT61SolModelSpelling(model) {
 		if pricing, ok := s.pricingData["gpt-6.1-sol"]; ok {
 			return pricing
