@@ -64,13 +64,14 @@ func (s *OpenAIGatewayService) selectOpenAIImagePriorityAccount(
 
 	scheduler := &defaultOpenAIAccountScheduler{service: s}
 	req := OpenAIAccountScheduleRequest{
-		GroupID:                 groupID,
-		Platform:                PlatformOpenAI,
-		RequestedModel:          requestedModel,
-		RequiredTransport:       OpenAIUpstreamTransportHTTPSSE,
-		RequiredImageCapability: requiredImageCapability,
-		ExcludedIDs:             excludedIDs,
-		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
+		GroupID:                            groupID,
+		Platform:                           PlatformOpenAI,
+		RequestedModel:                     requestedModel,
+		RequiredTransport:                  OpenAIUpstreamTransportHTTPSSE,
+		RequiredImageCapability:            requiredImageCapability,
+		ExcludedIDs:                        excludedIDs,
+		RequirePrivacySet:                  s.openAIGroupRequiresPrivacySet(ctx, groupID),
+		SkipCompositeAccountModelOwnership: IsGPTImageGenerationModel(requestedModel),
 	}
 	candidates := make([]openAIImagePriorityCandidate, 0, len(accounts))
 	skipped := make(map[string]int)

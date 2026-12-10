@@ -231,3 +231,105 @@ func TestAdminUpdateOpenAIImagePriorityAccounts_Validation(t *testing.T) {
 	require.Len(t, got.Accounts, 1)
 	require.Equal(t, int64(9401), got.Accounts[0].ID)
 }
+
+func TestSelectImages_PriorityAccountNotBlockedByCompositeAccountOwnershipForGPTImage(t *testing.T) {
+	groupID := imagePriorityTestGroupID
+	happycoding := Account{
+		ID:          1391,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 50,
+		GroupIDs:    []int64{groupID},
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{
+				"gpt-image-2.6-flare": "gpt-image-2.6-flare",
+				"custom-image-alias":  "gpt-image-2.6-flare",
+			},
+		},
+	}
+
+	t.Run("标准 GPT 生图模型不受分组内其他账号 model_mapping 归属拦截", func(t *testing.T) {
+		priorityOAuth := priorityImageAccount(363)
+		priorityOAuth.Priority = 1
+		svc := newImagePriorityTestService(t,
+			[]Account{happycoding, priorityOAuth},
+			[]int64{363},
+			schedulerTestConcurrencyCache{},
+		)
+		ctx := WithOpenAIImagesEndpoint(WithOpenAIImageGenerationIntent(WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
+			Matched:        true,
+			Source:         CompositeRouteSourceAccount,
+			GroupID:        groupID,
+			PublicModel:    "gpt-image-2.6-flare",
+			TargetPlatform: PlatformOpenAI,
+			UpstreamModel:  "gpt-image-2.6-flare",
+			Endpoint:       CompositeRouteEndpointImages,
+		})))
+
+		selection, decision, err := svc.SelectAccountWithSchedulerForImages(
+			ctx, &groupID, "", "gpt-image-2.6-flare", nil, OpenAIImagesCapabilityNative,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, selection)
+		require.Equal(t, int64(363), selection.Account.ID)
+		require.Equal(t, openAIAccountScheduleLayerImagePriority, decision.Layer)
+	})
+
+	t.Run("优先账号自身配置了不含该模型的白名单时仍会被拦截并回退", func(t *testing.T) {
+		priorityOAuth := priorityImageAccount(363)
+		priorityOAuth.Credentials = map[string]any{
+			"model_mapping": map[string]any{"gpt-image-2": "gpt-image-2"},
+		}
+		svc := newImagePriorityTestService(t,
+			[]Account{happycoding, priorityOAuth},
+			[]int64{363},
+			schedulerTestConcurrencyCache{},
+		)
+		ctx := WithOpenAIImagesEndpoint(WithOpenAIImageGenerationIntent(WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
+			Matched:        true,
+			Source:         CompositeRouteSourceAccount,
+			GroupID:        groupID,
+			PublicModel:    "gpt-image-2.6-flare",
+			TargetPlatform: PlatformOpenAI,
+			UpstreamModel:  "gpt-image-2.6-flare",
+			Endpoint:       CompositeRouteEndpointImages,
+		})))
+
+		selection, decision, err := svc.SelectAccountWithSchedulerForImages(
+			ctx, &groupID, "", "gpt-image-2.6-flare", nil, OpenAIImagesCapabilityNative,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, selection)
+		require.Equal(t, int64(1391), selection.Account.ID)
+		require.NotEqual(t, openAIAccountScheduleLayerImagePriority, decision.Layer)
+	})
+
+	t.Run("非标准自定义生图别名仍遵守 CompositeRouteSourceAccount 归属校验", func(t *testing.T) {
+		priorityOAuth := priorityImageAccount(363)
+		svc := newImagePriorityTestService(t,
+			[]Account{happycoding, priorityOAuth},
+			[]int64{363},
+			schedulerTestConcurrencyCache{},
+		)
+		ctx := WithOpenAIImagesEndpoint(WithOpenAIImageGenerationIntent(WithCompositeRouteDecision(context.Background(), CompositeRouteDecision{
+			Matched:        true,
+			Source:         CompositeRouteSourceAccount,
+			GroupID:        groupID,
+			PublicModel:    "custom-image-alias",
+			TargetPlatform: PlatformOpenAI,
+			UpstreamModel:  "custom-image-alias",
+			Endpoint:       CompositeRouteEndpointImages,
+		})))
+
+		selection, decision, err := svc.SelectAccountWithSchedulerForImages(
+			ctx, &groupID, "", "custom-image-alias", nil, OpenAIImagesCapabilityNative,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, selection)
+		require.Equal(t, int64(1391), selection.Account.ID)
+		require.NotEqual(t, openAIAccountScheduleLayerImagePriority, decision.Layer)
+	})
+}

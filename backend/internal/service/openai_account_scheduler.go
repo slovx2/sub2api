@@ -80,7 +80,11 @@ type OpenAIAccountScheduleRequest struct {
 	// DisableStickyEscape keeps task-owner lookups on their account even when
 	// generic sticky health or concurrency heuristics would prefer another.
 	DisableStickyEscape     bool
-	RequirePrivacySet       bool
+	// SkipCompositeAccountModelOwnership 仅用于全局图片优先层对标准 GPT 生图模型的选号：
+	// composite 分组内其他账号（如带模型白名单的 API Key 账号）显式声明该模型时，
+	// 不应拦截未配置 model_mapping 的全局图片优先账号；账号自身白名单仍由 IsModelSupported 校验。
+	SkipCompositeAccountModelOwnership bool
+	RequirePrivacySet                  bool
 	PreviousResponseID      string
 	PreviousResponseCanMove bool
 	UseUpstreamTokenCost    bool
@@ -1776,9 +1780,11 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
-	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
-		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
-			return false, "account_model_not_owned"
+	if !req.SkipCompositeAccountModelOwnership {
+		if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
+			if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
+				return false, "account_model_not_owned"
+			}
 		}
 	}
 	if req.RequirePrivacySet && !account.IsPrivacySet() {
