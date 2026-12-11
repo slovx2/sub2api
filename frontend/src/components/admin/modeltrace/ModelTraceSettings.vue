@@ -35,6 +35,8 @@ async function load() {
   loadError.value = false
   try {
     const result = await getModelTraceSettings()
+    const eligibleIDs = new Set(result.accounts.map(a => a.id))
+    result.config.account_ids = result.config.account_ids.filter(id => eligibleIDs.has(id))
     config.value = result.config; accounts.value = result.accounts; candidates.value = result.candidates
     saved.value = JSON.stringify(result.config)
   } catch { loadError.value = true }

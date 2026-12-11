@@ -77,35 +77,57 @@ func (s *ModelTraceService) Accounts(ctx context.Context) ([]ModelTraceAccountOp
 	}
 	return out, nil
 }
-func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSettings) error {
+func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSettings) (ModelTraceSettings, error) {
 	if err := cfg.Validate(); err != nil {
-		return err
+		return cfg, err
+	}
+	previous, err := s.Settings(ctx)
+	if err != nil {
+		return cfg, err
 	}
 	accounts, err := s.Accounts(ctx)
 	if err != nil {
-		return err
+		return cfg, err
 	}
 	eligible := map[int64]bool{}
 	for _, a := range accounts {
 		eligible[a.ID] = true
 	}
+	previousSelected := map[int64]bool{}
+	for _, id := range previous.AccountIDs {
+		previousSelected[id] = true
+	}
+	// 自动清理历史配置中已删除或不再可探测的账号 ID 残留，避免删号后界面无法取消勾选而保存失败；
+	// 对新提交的不可探测账号 ID 仍严格拒绝。
+	cleanedAccountIDs := make([]int64, 0, len(cfg.AccountIDs))
 	for _, id := range cfg.AccountIDs {
-		if !eligible[id] {
-			return fmt.Errorf("账号 %d 不是可探测的普通 OpenAI OAuth 账号", id)
+		if eligible[id] {
+			cleanedAccountIDs = append(cleanedAccountIDs, id)
+			continue
+		}
+		if previousSelected[id] {
+			continue
+		}
+		return cfg, fmt.Errorf("账号 %d 不是可探测的普通 OpenAI OAuth 账号", id)
+	}
+	if len(cleanedAccountIDs) != len(cfg.AccountIDs) {
+		cfg.AccountIDs = cleanedAccountIDs
+		if err := cfg.Validate(); err != nil {
+			return cfg, err
 		}
 	}
 	if cfg.Enabled && cfg.AccountMode == "all" && len(accounts) == 0 {
-		return fmt.Errorf("没有可探测账号")
+		return cfg, fmt.Errorf("没有可探测账号")
 	}
 	ids := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
 		ids = append(ids, account.ID)
 	}
 	if err = s.repo.UpdateSettings(ctx, cfg, ids); err != nil {
-		return err
+		return cfg, err
 	}
 	s.Wake()
-	return err
+	return cfg, nil
 }
 func (s *ModelTraceService) RunNow(ctx context.Context) (ModelTraceQueueResult, error) {
 	out := ModelTraceQueueResult{}

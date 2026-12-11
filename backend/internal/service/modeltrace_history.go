@@ -23,11 +23,18 @@ func (s ModelTraceSettings) ActiveTarget(id int64, protocol, model string) (Mode
 	return ModelTraceTarget{}, false
 }
 
-// modelTraceMinProbability 是计入匹配或不匹配所需的置信度下限，最高概率必须严格大于它。
+// modelTraceMinProbability 是计入匹配所需的置信度下限，最高概率必须严格大于它。
 const modelTraceMinProbability = .6
 
 func ModelTraceVerdict(r ModelTraceResult, expected string) string {
-	if r.Status != "success" || r.Probability <= modelTraceMinProbability {
+	if r.Status == "pending" {
+		return "unknown"
+	}
+	// 请求失败、样本不足等无法判定状态统一按不匹配处理。
+	if r.Status != "success" {
+		return "mismatched"
+	}
+	if r.Probability <= modelTraceMinProbability {
 		return "unknown"
 	}
 	if r.Prediction == expected {
@@ -36,8 +43,8 @@ func ModelTraceVerdict(r ModelTraceResult, expected string) string {
 	return "mismatched"
 }
 
-// modelTraceAutoSchedule 沿用连续匹配的口径聚合一轮结果：完成评分但不符合预期即关闭调度，
-// 当前目标全部匹配才打开；只有失败或缺少结果时返回 nil，保持现状。
+// modelTraceAutoSchedule 沿用连续匹配的口径聚合一轮结果：任一目标不匹配、低置信度或无法判定（请求失败/样本不足）
+// 即关闭调度，当前目标全部匹配才打开；只有缺少目标结果时返回 nil，保持现状。
 func modelTraceAutoSchedule(targets []ModelTraceTarget, round []ModelTraceResult) *bool {
 	byKey := map[string]ModelTraceResult{}
 	for _, r := range round {
@@ -46,7 +53,7 @@ func modelTraceAutoSchedule(targets []ModelTraceTarget, round []ModelTraceResult
 	matched := 0
 	for _, t := range targets {
 		r, ok := byKey[t.key()]
-		if !ok || r.Status != "success" {
+		if !ok || r.Status == "pending" {
 			continue
 		}
 		if ModelTraceVerdict(r, t.ExpectedModel()) != "matched" {
@@ -71,9 +78,10 @@ func modelTraceCanOpen(a *Account, now time.Time) bool {
 	return !a.AutoPauseOnExpired || a.ExpiresAt == nil || now.Before(*a.ExpiresAt)
 }
 
-// 错误（含样本不足）保留起点；只有完成评分才能建立或中断连续段。
+// 无法判定（请求失败/样本不足）、低置信度和明确不匹配均等同于不匹配，中断连续匹配段；
+// 仅待探测（pending）不改动起点。
 func ModelTraceNextMatchedSince(previous *time.Time, r ModelTraceResult, expected string) *time.Time {
-	if r.Status != "success" {
+	if r.Status == "pending" {
 		return previous
 	}
 	if ModelTraceVerdict(r, expected) != "matched" {

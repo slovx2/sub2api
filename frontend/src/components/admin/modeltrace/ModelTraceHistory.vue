@@ -68,7 +68,7 @@ watch(() => [props.show, props.accountId] as const, ([show]) => {
             <td class="whitespace-nowrap p-2">{{ new Date(item.finished_at).toLocaleString() }}</td>
             <td class="p-2">{{ item.protocol === 'bps' ? 'BPS' : 'Codex' }}</td>
             <td class="break-all p-2">{{ item.model }}</td><td class="break-all p-2">{{ item.expected_model }}</td>
-            <td class="p-2" :class="item.verdict === 'matched' ? 'text-green-600' : item.verdict === 'mismatched' ? 'text-red-600' : 'text-gray-500'">
+            <td class="p-2" :class="item.verdict === 'matched' ? 'text-green-600' : item.status === 'pending' ? 'text-gray-500' : 'text-red-600'">
               <template v-if="item.status === 'success'">
                 {{ t(`modeltrace.${item.verdict === 'unknown' ? 'uncertain' : item.verdict}`) }} · {{ item.prediction }} {{ (item.probability * 100).toFixed(1) }}%
               </template>

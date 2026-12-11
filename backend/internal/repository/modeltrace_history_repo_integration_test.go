@@ -47,15 +47,15 @@ func TestModelTraceHistoryStreakPersistenceAndCleanup(t *testing.T) {
 	result.Status = "error"
 	result.FinishedAt = time.Now().Add(-time.Hour)
 	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
-	// 重新构造仓储模拟进程重启，错误不丢失超过一天的起点。
+	// 重新构造仓储模拟进程重启，无法判定（error）等同于不匹配，中断连续起点并记录 mismatched。
 	r = &modelTraceRepository{db: integrationDB}
 	latest, err := r.Latest(ctx, []int64{id})
 	require.NoError(t, err)
-	require.WithinDuration(t, start, *latest[id][0].MatchedSince, time.Microsecond)
+	require.Nil(t, latest[id][0].MatchedSince)
 	page, err := r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
-	require.Equal(t, "unknown", page.Items[0].Verdict)
+	require.Equal(t, "mismatched", page.Items[0].Verdict)
 	// 其他实例持有清理锁时不删除；释放后只删除过期历史，不碰起点和最新结果。
 	tx, err := integrationDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -71,11 +71,11 @@ func TestModelTraceHistoryStreakPersistenceAndCleanup(t *testing.T) {
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM modeltrace_history WHERE account_id=$1", id).Scan(&count))
 	require.Equal(t, 1, count)
 	result.Status = "success"
-	result.FinishedAt = time.Now().Add(-30 * time.Minute)
+	result.FinishedAt = time.Now().Add(-30 * time.Minute).Truncate(time.Microsecond)
 	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 	latest, err = r.Latest(ctx, []int64{id})
 	require.NoError(t, err)
-	require.WithinDuration(t, start, *latest[id][0].MatchedSince, time.Microsecond)
+	require.WithinDuration(t, result.FinishedAt, *latest[id][0].MatchedSince, time.Microsecond)
 	result.Probability = .6
 	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 	latest, err = r.Latest(ctx, []int64{id})

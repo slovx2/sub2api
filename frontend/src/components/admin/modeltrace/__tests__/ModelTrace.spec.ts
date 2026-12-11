@@ -117,14 +117,16 @@ describe('ModelTrace 摘要', () => {
     expect(wrapper.get('button').text()).toBe('匹配 1·不匹配 0')
     wrapper.unmount()
   })
-  it('显示失败和停用，不添加外层状态', async () => {
-    const value = summary(); value.enabled = false; value.matched = 0
-    value.details[0].status = 'error'; value.details[0].error = 'HTTP 403'; value.details[0].verdict = 'unknown'
+  it('显示失败和停用，无法判定等同于不匹配标红展示', async () => {
+    const value = summary(); value.enabled = false; value.matched = 0; value.mismatched = 1
+    value.details[0].status = 'error'; value.details[0].error = 'HTTP 403'; value.details[0].verdict = 'mismatched'
     const wrapper = mount(ModelTraceBadge, { props: { accountId: 42, summary: value }, attachTo: document.body, global: { plugins: [i18n()] } })
     await wrapper.get('button').trigger('focusin')
-    expect(document.querySelector('[role="tooltip"]')!.textContent).toContain('HTTP 403')
-    expect(document.querySelector('[role="tooltip"]')!.textContent).toContain('已停用')
-    expect(wrapper.get('button').text()).toBe('匹配 0·不匹配 0')
+    const tooltip = document.querySelector('[role="tooltip"]')!
+    expect(tooltip.textContent).toContain('无法判定 · HTTP 403')
+    expect(tooltip.textContent).toContain('已停用')
+    expect(tooltip.innerHTML).toContain('text-red-300')
+    expect(wrapper.get('button').text()).toBe('匹配 0·不匹配 1')
     wrapper.unmount()
   })
 })
@@ -228,6 +230,32 @@ describe('ModelTrace 设置', () => {
     expect(block().text()).not.toContain('未纳入探测，暂不生效')
     await block().findAll('button').find(b => b.text() === '清空')!.trigger('click')
     expect(boxes().every(box => !(box.element as HTMLInputElement).checked)).toBe(true)
+    wrapper.unmount()
+  })
+  it('加载配置时自动过滤已删除账号的历史残留 ID，可直接保存', async () => {
+    api.get.mockResolvedValue({
+      config: {
+        enabled: true,
+        account_mode: 'selected',
+        account_ids: [8, 3, 7],
+        auto_schedule_account_ids: [7, 3, 8],
+        targets: [{ protocol: 'codex', model: 'gpt-6.1-sol', expected_model: 'gpt-6-astra' }],
+        interval_minutes: 30,
+        concurrency: 5,
+      },
+      accounts: [{ id: 3, name: 'cheyang' }, { id: 7, name: 'kewei1' }],
+      candidates: ['gpt-6-astra'],
+      bank_version: 'bank',
+    })
+    api.save.mockImplementation(async value => JSON.parse(JSON.stringify(value)))
+    const wrapper = mount(ModelTraceSettings, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    // 加载后过滤掉不可见的已删除账号 #8，不产生脏状态，且可直接保存。
+    const runBtn = wrapper.findAll('button').find(b => b.text() === '立即探测')!
+    expect(runBtn.attributes('disabled')).toBeUndefined()
+    await wrapper.findAll('button').find(b => b.text() === '保存探测设置')!.trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ account_ids: [3, 7] }))
     wrapper.unmount()
   })
 })

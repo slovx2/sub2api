@@ -154,6 +154,50 @@ func TestModelTraceSettingsAndRunEndpoints(t *testing.T) {
 	require.Equal(t, 200, request(http.MethodPut, "/settings", string(raw)).Code)
 	require.True(t, repo.cleared)
 }
+
+func TestModelTraceSettingsFiltersAndCleansDeletedAccountIDs(t *testing.T) {
+	settingsRepo := &modelTraceHandlerSettings{}
+	settings := service.NewSettingService(settingsRepo, nil)
+	repo := &modelTraceHandlerRepo{settings: settings}
+	svc := service.NewModelTraceService(settings, modelTraceHandlerAccounts{}, repo, nil)
+	accountHandler := &AccountHandler{modeltrace: svc}
+	router := gin.New()
+	router.GET("/settings", accountHandler.GetModelTraceSettings)
+	router.PUT("/settings", accountHandler.SaveModelTraceSettings)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 预先写入带已删除账号 ID=8 的历史配置（modelTraceHandlerAccounts 仅有 ID=1 可探测）。
+	legacy := service.DefaultModelTraceSettings()
+	legacy.Enabled = true
+	legacy.AccountMode = "selected"
+	legacy.AccountIDs = []int64{8, 1}
+	legacy.Targets = []service.ModelTraceTarget{{Protocol: "codex", Model: "gpt-6.1-sol", Expected: "gpt-6-astra"}}
+	require.NoError(t, settings.SaveModelTraceSettings(context.Background(), legacy))
+
+	// GET 自动过滤不可探测残留账号 ID，只返回 [1]。
+	rec := request(http.MethodGet, "/settings", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "[1]", gjson.Get(rec.Body.String(), "data.config.account_ids").Raw)
+
+	// PUT 携带历史残留 ID=8 时自动清理并返回清理后的 [1]。
+	raw, _ := json.Marshal(legacy)
+	rec = request(http.MethodPut, "/settings", string(raw))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "[1]", gjson.Get(rec.Body.String(), "data.account_ids").Raw)
+
+	// 新提交非 OAuth 账号 ID=2（不在历史配置中）仍被拒绝。
+	invalid := legacy
+	invalid.AccountIDs = []int64{1, 2}
+	raw, _ = json.Marshal(invalid)
+	rec = request(http.MethodPut, "/settings", string(raw))
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
 func TestModelTraceSummaryIncludedInListETag(t *testing.T) {
 	summary := &service.ModelTraceSummary{Matched: 1, Details: []service.ModelTraceDetail{{ModelTraceResult: service.ModelTraceResult{Protocol: "codex", Model: "custom", Status: "success", FinishedAt: time.Now()}}}}
 	full := []AccountWithConcurrency{{ModelTraceSummary: summary}}

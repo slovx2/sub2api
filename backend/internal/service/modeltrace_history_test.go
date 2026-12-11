@@ -21,8 +21,9 @@ func TestModelTraceStreakTransitions(t *testing.T) {
 		{"恰好60", "success", "expected", .6, false, true},
 		{"低概率", "success", "expected", .59, false, true},
 		{"明确不匹配", "success", "other", .99, false, true},
-		{"网络失败", "error", "", 0, true, false},
-		{"样本不足", "error", "", 0, true, false},
+		{"网络失败", "error", "", 0, false, true},
+		{"样本不足", "error", "", 0, false, true},
+		{"待探测", "pending", "", 0, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := ModelTraceResult{Status: tc.status, Prediction: tc.prediction, Probability: tc.probability, FinishedAt: now}

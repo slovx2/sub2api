@@ -53,8 +53,8 @@ func TestModelTraceAutoScheduleDecision(t *testing.T) {
 		{"全部匹配", targets, []ModelTraceResult{matchA, matchB}, &on},
 		{"明确不匹配", targets, []ModelTraceResult{matchA, modelTraceScored("bps", "b", "other", .99)}, &off},
 		{"低置信度", targets, []ModelTraceResult{matchA, modelTraceScored("bps", "b", "c", .6)}, &off},
-		{"仅失败", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceFailed("bps", "b")}, nil},
-		{"匹配与失败", targets, []ModelTraceResult{matchA, modelTraceFailed("bps", "b")}, nil},
+		{"仅失败", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceFailed("bps", "b")}, &off},
+		{"匹配与失败", targets, []ModelTraceResult{matchA, modelTraceFailed("bps", "b")}, &off},
 		{"失败与不匹配", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceScored("bps", "b", "other", .99)}, &off},
 		{"缺少目标结果", targets, []ModelTraceResult{matchA}, nil},
 		{"空轮次", targets, nil, nil},
@@ -109,7 +109,7 @@ func TestModelTraceApplyAutoSchedule(t *testing.T) {
 		{"全部匹配打开调度", nil, matched, false, []bool{true}},
 		{"评分不符关闭调度", nil, mismatched, true, []bool{false}},
 		{"请求失败保持关闭", nil, failed, false, nil},
-		{"请求失败保持打开", nil, failed, true, nil},
+		{"请求失败关闭调度", nil, failed, true, []bool{false}},
 		{"状态已一致不写入", nil, matched, true, nil},
 		{"未勾选开关", func(_ *Account, cfg *ModelTraceSettings) { cfg.AutoScheduleAccountIDs = []int64{} }, mismatched, true, nil},
 		{"勾选但未纳入探测", func(a *Account, cfg *ModelTraceSettings) {
@@ -239,17 +239,25 @@ func TestModelTraceAutoScheduleFollowsCompletedRounds(t *testing.T) {
 	require.True(t, schedulable)
 	require.Equal(t, []bool{true}, writes)
 
-	// 仅修改预期不打断轮次；下一轮按新预期判定为不匹配并关闭。
-	cfg.Targets[0].Expected = "other"
-	require.NoError(t, svc.settings.SaveModelTraceSettings(ctx, cfg))
+	// 请求失败（无法判定）等同于不匹配，自动关闭调度。
+	failing.Store(true)
 	rerun()
 	schedulable, writes = settle(2)
 	require.False(t, schedulable)
 	require.Equal(t, []bool{true, false}, writes)
 
-	failing.Store(true)
+	// 恢复匹配后重新打开调度。
+	failing.Store(false)
 	rerun()
 	schedulable, writes = settle(3)
+	require.True(t, schedulable)
+	require.Equal(t, []bool{true, false, true}, writes)
+
+	// 仅修改预期不打断轮次；下一轮按新预期判定为不匹配并关闭。
+	cfg.Targets[0].Expected = "other"
+	require.NoError(t, svc.settings.SaveModelTraceSettings(ctx, cfg))
+	rerun()
+	schedulable, writes = settle(4)
 	require.False(t, schedulable)
-	require.Equal(t, []bool{true, false}, writes)
+	require.Equal(t, []bool{true, false, true, false}, writes)
 }

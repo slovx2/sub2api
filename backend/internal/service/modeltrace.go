@@ -201,7 +201,8 @@ func modelTraceSummary(cfg ModelTraceSettings, results []ModelTraceResult, runni
 			if cfg.Enabled && cfg.includesID(r.AccountID) && r.StreakExpected == d.Expected {
 				d.MatchedSince = r.MatchedSince
 			}
-		} else if d.Verdict == "mismatched" {
+		} else if d.Status != "pending" {
+			// 无法判定（请求失败/样本不足）与低置信度无法确定均等同于不匹配计入摘要。
 			summary.Mismatched++
 		}
 		summary.Details = append(summary.Details, d)

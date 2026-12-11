@@ -5,7 +5,7 @@ export default {
     streak: '连续匹配 {duration}', streakUnderMinute: '连续匹配不足 1 分钟', days: '{n} 天', hours: '{n} 小时', minutes: '{n} 分钟',
     description: '定时识别 OpenAI OAuth 账号实际返回的模型。探测默认不修改账号状态，仅对勾选自动调度的账号开关调度。',
     autoSchedule: '根据探测结果自动开关调度', autoScheduled: '自动调度', notProbed: '未纳入探测，暂不生效',
-    autoScheduleHint: '勾选的账号在启用探测且纳入探测后生效：一轮探测全部匹配则打开调度，出现评分不符合预期则关闭，请求失败时保持不变。下一轮探测完成后生效（可点“立即探测”）；手动修改的调度开关会被下一轮覆盖。带 BPS 403 标记、错误状态或已过期的账号不会被自动打开。',
+    autoScheduleHint: '勾选的账号在启用探测且纳入探测后生效：一轮探测全部匹配则打开调度，出现不匹配、低置信度或无法判定（含请求失败/样本不足）均关闭调度。下一轮探测完成后生效（可点“立即探测”）；手动修改的调度开关会被下一轮覆盖。带 BPS 403 标记、错误状态或已过期的账号不会被自动打开。',
     enabled: '启用探测', all: '全部账号（自动包含新增账号）', selected: '手动选择', selectAll: '全选当前账号', clear: '清空', search: '搜索账号',
     interval: '间隔（分钟，最小 10）', concurrency: '账号并发数', request: '请求模型', expected: '预期模型（留空跟随请求模型）', add: '添加模型', remove: '移除',
     unknownModel: '预期模型尚未收录，无法识别为该模型。', bank: '评分仅在指纹库候选范围内比较；未收录模型也可能被归入现有候选。',

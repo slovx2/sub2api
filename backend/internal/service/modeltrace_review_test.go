@@ -123,7 +123,8 @@ func TestModelTraceConfigurationChangeReschedulesAffectedAccounts(t *testing.T) 
 			case "expected":
 				cfg.Targets[0].Expected = "another-model"
 			}
-			require.NoError(t, svc.SaveSettings(context.Background(), cfg))
+			_, err := svc.SaveSettings(context.Background(), cfg)
+			require.NoError(t, err)
 			require.Equal(t, change == "target", repo.states[a.ID].Requested)
 			require.Equal(t, change == "scope", repo.states[b.ID].Requested)
 		})
@@ -146,14 +147,16 @@ func TestModelTraceConfigurationCancellationDoesNotDelay(t *testing.T) {
 	}
 	// 仅改预期时，原请求继续执行，已有评分可以直接重新比较。
 	cfg.Targets[0].Expected = "other"
-	require.NoError(t, svc.SaveSettings(ctx, cfg))
+	_, err := svc.SaveSettings(ctx, cfg)
+	require.NoError(t, err)
 	select {
 	case <-done:
 		t.Fatal("仅修改预期却取消了探测")
 	case <-time.After(50 * time.Millisecond):
 	}
 	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "bps", Model: "new-model"})
-	require.NoError(t, svc.SaveSettings(ctx, cfg))
+	_, err = svc.SaveSettings(ctx, cfg)
+	require.NoError(t, err)
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):

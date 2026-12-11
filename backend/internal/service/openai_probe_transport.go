@@ -21,7 +21,8 @@ import (
 func applyModelTraceCodexHeaders(req *http.Request, account *Account) {
 	req.Host = "chatgpt.com"
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("OpenAI-Beta", "responses=experimental")
+	// 与 Codex 业务链路对齐，剥离已废弃的 OpenAI-Beta: responses=experimental。
+	stripOpenAILegacyResponsesBeta(req.Header)
 	canonical := resolveCodexOutboundIdentity("")
 	req.Header.Set("Originator", canonical.originator)
 	ua := strings.TrimSpace(account.GetOpenAIUserAgent())
@@ -31,6 +32,20 @@ func applyModelTraceCodexHeaders(req *http.Request, account *Account) {
 	req.Header.Set("User-Agent", ua)
 	setOpenAIChatGPTAccountHeaders(req.Header, account)
 	enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
+}
+
+// resolveModelTraceCodexInstallationID 为 Codex 探测提供账号级稳定的 installation_id，
+// 优先复用账号配置的 device_id，其次从账号命名空间确定性派生，避免每次探测凭空产生新设备标识。
+func resolveModelTraceCodexInstallationID(account *Account) string {
+	if account != nil {
+		if deviceID := account.GetOpenAIDeviceID(); deviceID != "" {
+			return deviceID
+		}
+		if ns := codexAccountIdentityNamespace(account); ns != "" {
+			return deriveStableUUIDv4("sub2api:modeltrace-install-id:v1:" + ns)
+		}
+	}
+	return uuid.NewString()
 }
 
 type modelTraceCaller interface {
@@ -94,12 +109,37 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 		mapped = normalizeOpenAIModelForUpstream(account, mapped)
 		payload["model"] = mapped
 		payload["instructions"] = "You are Codex, a coding agent based on GPT-5"
-		if mapped == "gpt-6-astra" {
+		if strings.HasPrefix(mapped, "gpt-6") {
 			payload["instructions"] = "You are Codex, an agent based on GPT-6"
 		}
 		payload["service_tier"] = "priority"
 		session := uuid.NewString()
+		turnID := uuid.Must(uuid.NewV7()).String()
+		windowID := session + ":0"
+		installationID := resolveModelTraceCodexInstallationID(account)
+		turnMeta := map[string]any{
+			"installation_id":         installationID,
+			"session_id":              session,
+			"thread_id":               session,
+			"turn_id":                 turnID,
+			"window_id":               windowID,
+			"turn_started_at_unix_ms": time.Now().UnixMilli(),
+		}
+		turnMetaJSON, _ := marshalCodexTurnMetadata(turnMeta)
+		payload["client_metadata"] = map[string]any{
+			"x-codex-installation-id":  installationID,
+			"session_id":               session,
+			"thread_id":                session,
+			"turn_id":                  turnID,
+			"x-codex-window-id":        windowID,
+			openAIWSTurnMetadataHeader: string(turnMetaJSON),
+		}
 		payload["prompt_cache_key"] = session
+		// 账号开启设备/会话指纹收敛时，探测请求复用同一套收敛 ID，保证体头一致且与正常业务流量共享指纹。
+		fingerprintIDs := resolveCodexFingerprintIDs(account, session, account.GetCodexFingerprintMode())
+		if fingerprintIDs != nil {
+			applyCodexFingerprintClientMetadata(payload, fingerprintIDs)
+		}
 		body, _ := json.Marshal(payload)
 		req, err = http.NewRequestWithContext(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI), http.MethodPost, chatgptCodexAPIURL, bytes.NewReader(body))
 		if err == nil {
@@ -107,9 +147,25 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 			req.Header.Set("Authorization", "Bearer "+token)
 			applyModelTraceCodexHeaders(req, account)
 			req.Header.Set("session_id", session)
+			req.Header.Set("conversation_id", session)
 			req.Header.Set("session-id", session)
 			req.Header.Set("thread-id", session)
+			req.Header.Set("x-codex-window-id", windowID)
+			req.Header.Set("x-client-request-id", session)
+			req.Header.Set(openAIWSTurnMetadataHeader, string(turnMetaJSON))
+			if fingerprintIDs != nil {
+				applyCodexFingerprintHeaders(req.Header, fingerprintIDs)
+				if convergedSession := strings.TrimSpace(req.Header.Get("session_id")); convergedSession != "" {
+					req.Header.Set("conversation_id", convergedSession)
+				}
+			}
+			// 对齐 Codex 0.175.0+：确保顶层 x-codex-installation-id 与请求体 client_metadata 一致。
+			syncCodexInstallationIDHeaderFromBody(req.Header, account, body)
+			enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
 			account.ApplyHeaderOverrides(req.Header)
+			// 补注真实 Codex 会话级特性头与路由提示头，与网关正常转发保持一致。
+			applyOpenAICodexBetaFeatures(nil, account, req.Header)
+			setOpenAICodexRoutingHintFromBody(req.Header, account, body)
 		}
 	} else {
 		return reply, errors.New("不支持的探测协议")

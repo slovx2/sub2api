@@ -50,27 +50,74 @@ func TestModelTraceSettingsValidation(t *testing.T) {
 func TestModelTraceSummaryThresholdAndCurrentExpectation(t *testing.T) {
 	cfg := DefaultModelTraceSettings()
 	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "requested", Expected: "actual"}}
+	// 待探测（pending）既不计入匹配也不计入不匹配。
+	pendingSummary := modelTraceSummary(cfg, nil, false)
+	require.Zero(t, pendingSummary.Matched)
+	require.Zero(t, pendingSummary.Mismatched)
+	require.Equal(t, "pending", pendingSummary.Details[0].Status)
+	require.Equal(t, "unknown", pendingSummary.Details[0].Verdict)
+
 	result := ModelTraceResult{Protocol: "codex", Model: "requested", Status: "success", Prediction: "actual"}
 	for _, probability := range []float64{.599999, .6, .600001, .99} {
 		result.Probability = probability
 		s := modelTraceSummary(cfg, []ModelTraceResult{result}, false)
 		if probability > .6 {
 			require.Equal(t, 1, s.Matched)
+			require.Zero(t, s.Mismatched)
+			require.Equal(t, "matched", s.Details[0].Verdict)
 		} else {
 			require.Zero(t, s.Matched)
-			require.Zero(t, s.Mismatched)
+			require.Equal(t, 1, s.Mismatched)
+			require.Equal(t, "unknown", s.Details[0].Verdict)
 		}
 	}
 	cfg.Targets[0].Expected = "different"
 	s := modelTraceSummary(cfg, []ModelTraceResult{result}, true)
 	require.Equal(t, 1, s.Mismatched)
+	require.Equal(t, "mismatched", s.Details[0].Verdict)
 	require.True(t, s.Running)
+	// 无法判定（请求失败/样本不足）等同于不匹配处理。
 	result.Status = "error"
 	s = modelTraceSummary(cfg, []ModelTraceResult{result}, false)
-	require.Zero(t, s.Mismatched)
+	require.Zero(t, s.Matched)
+	require.Equal(t, 1, s.Mismatched)
+	require.Equal(t, "mismatched", s.Details[0].Verdict)
 	cfg.Targets = nil
 	s = modelTraceSummary(cfg, []ModelTraceResult{result}, false)
 	require.Empty(t, s.Details)
+}
+
+func TestModelTraceSaveSettingsCleansDeletedAccountIDs(t *testing.T) {
+	a, b := *probeTestAccount(), *probeTestAccount()
+	a.ID, b.ID = 3, 7
+	svc, _, cfg := modelTraceReviewService(t, a, b)
+	// 模拟历史配置中残留已删除账号 ID=8。
+	cfg.AccountMode = "selected"
+	cfg.AccountIDs = []int64{8, 3, 7}
+	require.NoError(t, svc.settings.SaveModelTraceSettings(context.Background(), cfg))
+
+	// 保存带历史残留 ID=8 的配置时自动清理 8，返回并持久化 [3, 7]。
+	saved, err := svc.SaveSettings(context.Background(), cfg)
+	require.NoError(t, err)
+	require.Equal(t, []int64{3, 7}, saved.AccountIDs)
+	persisted, err := svc.Settings(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []int64{3, 7}, persisted.AccountIDs)
+
+	// 仅剩已删除账号且启用探测时，清理后为空列表应返回校验错误。
+	onlyDeleted := cfg
+	onlyDeleted.AccountIDs = []int64{8}
+	require.NoError(t, svc.settings.SaveModelTraceSettings(context.Background(), onlyDeleted))
+	_, err = svc.SaveSettings(context.Background(), onlyDeleted)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "启用探测需要选择账号")
+
+	// 新提交的非法/不可探测账号 ID 仍应被拒绝。
+	invalid := cfg
+	invalid.AccountIDs = []int64{3, 99}
+	_, err = svc.SaveSettings(context.Background(), invalid)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "账号 99 不是可探测的普通 OpenAI OAuth 账号")
 }
 func TestModelTraceAccountEligibility(t *testing.T) {
 	account := probeTestAccount()

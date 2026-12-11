@@ -21,6 +21,20 @@ func (h *AccountHandler) GetModelTraceSettings(c *gin.Context) {
 		response.InternalError(c, "读取账号列表失败")
 		return
 	}
+	// 读取配置时过滤已删除或不可探测的历史残留账号 ID，保证界面状态与生效账号一致。
+	if cfg.AccountMode == "selected" && len(cfg.AccountIDs) > 0 {
+		eligible := make(map[int64]bool, len(accounts))
+		for _, a := range accounts {
+			eligible[a.ID] = true
+		}
+		filtered := make([]int64, 0, len(cfg.AccountIDs))
+		for _, id := range cfg.AccountIDs {
+			if eligible[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		cfg.AccountIDs = filtered
+	}
 	response.Success(c, gin.H{"config": cfg, "accounts": accounts, "candidates": modeltrace.Models(), "bank_version": modeltrace.Version()})
 }
 func (h *AccountHandler) SaveModelTraceSettings(c *gin.Context) {
@@ -33,11 +47,12 @@ func (h *AccountHandler) SaveModelTraceSettings(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	if err := h.modeltrace.SaveSettings(c.Request.Context(), cfg); err != nil {
+	saved, err := h.modeltrace.SaveSettings(c.Request.Context(), cfg)
+	if err != nil {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	response.Success(c, cfg)
+	response.Success(c, saved)
 }
 func (h *AccountHandler) RunModelTrace(c *gin.Context) {
 	result, err := h.modeltrace.RunNow(c.Request.Context())

@@ -81,7 +81,7 @@ function timestamp(value: string): string { return value && !value.startsWith('0
       <div class="flex gap-2 font-medium"><span>ModelTrace</span><span v-if="!summary.enabled" class="text-gray-300">{{ t('modeltrace.disabled') }}</span><span v-else-if="summary.running">{{ t('modeltrace.running') }}</span><span v-if="summary.auto_schedule" class="text-amber-300">{{ t('modeltrace.autoScheduled') }}</span></div>
       <div v-for="detail in summary.details" :key="`${detail.protocol}/${detail.model}`" class="border-t border-white/15 pt-2">
         <div class="break-all">{{ detail.protocol }} / {{ detail.model }} → {{ detail.expected_model }}</div>
-        <div :class="detail.verdict === 'matched' ? 'text-green-300' : detail.verdict === 'mismatched' ? 'text-red-300' : 'text-gray-300'">{{ resultLabel(detail) }}</div>
+        <div :class="detail.verdict === 'matched' ? 'text-green-300' : detail.status === 'pending' ? 'text-gray-300' : 'text-red-300'">{{ resultLabel(detail) }}</div>
         <div v-if="summary.enabled && streakLabel(detail)" class="text-green-300">{{ streakLabel(detail) }}</div>
         <div v-if="detail.upstream_model && detail.upstream_model !== detail.model" class="text-gray-400">{{ t('modeltrace.actual') }}: {{ detail.upstream_model }}</div>
         <div class="text-[10px] text-gray-400">{{ timestamp(detail.finished_at) }}</div>

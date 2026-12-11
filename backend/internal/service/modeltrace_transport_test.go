@@ -161,3 +161,115 @@ func TestModelTraceExplicitBPSDoesNotToggleAccount(t *testing.T) {
 	after, _ := json.Marshal(account)
 	require.JSONEq(t, string(before), string(after))
 }
+
+func TestModelTraceCodexAntiProxyHeadersAndFingerprint(t *testing.T) {
+	t.Run("off 模式携带一致的防反代协议头与稳定设备标识", func(t *testing.T) {
+		account := probeTestAccount()
+		before, _ := json.Marshal(account)
+		upstream := &probeHTTP{
+			status: 200,
+			body:   "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1 2 3\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n",
+		}
+		transport := NewOpenAIProbeTransport(upstream, nil)
+
+		_, err := transport.Call(context.Background(), account, "codex", "gpt-6.2-sol", "数字挑战")
+		require.NoError(t, err)
+		firstReq := upstream.request
+		require.NotNil(t, firstReq)
+		firstRaw, err := io.ReadAll(firstReq.Body)
+		require.NoError(t, err)
+		var firstBody map[string]any
+		require.NoError(t, json.Unmarshal(firstRaw, &firstBody))
+
+		// 不携带过时的 OpenAI-Beta: responses=experimental。
+		require.Empty(t, firstReq.Header.Get("OpenAI-Beta"))
+		// 携带真实 Codex 特性头、路由提示头、身份三元组与 ChatGPT 账号头。
+		require.Equal(t, openAIRemoteCompactionV2Feature, firstReq.Header.Get("x-codex-beta-features"))
+		require.Equal(t, "model=gpt-6.2-sol;tier=priority", firstReq.Header.Get("x-codex-routing-hint"))
+		require.NotEmpty(t, firstReq.Header.Get("originator"))
+		require.NotEmpty(t, firstReq.Header.Get("version"))
+		require.NotEmpty(t, firstReq.Header.Get("user-agent"))
+		require.Equal(t, "account-42", firstReq.Header.Get("chatgpt-account-id"))
+		require.Equal(t, "You are Codex, an agent based on GPT-6", firstBody["instructions"])
+
+		// 体头一致：installation_id / session_id / thread_id / window_id / turn_metadata。
+		cm, ok := firstBody["client_metadata"].(map[string]any)
+		require.True(t, ok)
+		installID := firstReq.Header.Get("x-codex-installation-id")
+		require.NotEmpty(t, installID)
+		require.Equal(t, installID, cm["x-codex-installation-id"])
+		sessionID := firstReq.Header.Get("session_id")
+		require.NotEmpty(t, sessionID)
+		require.Equal(t, sessionID, firstReq.Header.Get("conversation_id"))
+		require.Equal(t, sessionID, firstReq.Header.Get("session-id"))
+		require.Equal(t, sessionID, firstReq.Header.Get("thread-id"))
+		require.Equal(t, sessionID, firstReq.Header.Get("x-client-request-id"))
+		require.Equal(t, sessionID, cm["session_id"])
+		require.Equal(t, sessionID, cm["thread_id"])
+		require.Equal(t, sessionID, firstBody["prompt_cache_key"])
+		require.Equal(t, sessionID+":0", firstReq.Header.Get("x-codex-window-id"))
+		require.Equal(t, firstReq.Header.Get("x-codex-window-id"), cm["x-codex-window-id"])
+		require.NotEmpty(t, firstReq.Header.Get(openAIWSTurnMetadataHeader))
+		require.Equal(t, firstReq.Header.Get(openAIWSTurnMetadataHeader), cm[openAIWSTurnMetadataHeader])
+
+		var turnMeta map[string]any
+		require.NoError(t, json.Unmarshal([]byte(firstReq.Header.Get(openAIWSTurnMetadataHeader)), &turnMeta))
+		require.Equal(t, installID, turnMeta["installation_id"])
+		require.Equal(t, sessionID, turnMeta["session_id"])
+		require.Equal(t, cm["turn_id"], turnMeta["turn_id"])
+
+		// 同一账号再次探测时 installation_id 保持稳定，不每次制造新设备。
+		_, err = transport.Call(context.Background(), account, "codex", "gpt-6.2-sol", "数字挑战")
+		require.NoError(t, err)
+		require.Equal(t, installID, upstream.request.Header.Get("x-codex-installation-id"))
+
+		after, _ := json.Marshal(account)
+		require.JSONEq(t, string(before), string(after))
+	})
+
+	t.Run("开启指纹收敛时探测复用账号级收敛指纹", func(t *testing.T) {
+		account := probeTestAccount()
+		seed := "11111111-2222-4333-8444-555555555555"
+		account.Extra[codexFingerprintModeExtraKey] = string(codexFingerprintSession)
+		account.Extra[codexFingerprintSeedExtraKey] = seed
+		before, _ := json.Marshal(account)
+
+		upstream := &probeHTTP{
+			status: 200,
+			body:   "data: {\"type\":\"response.output_text.delta\",\"delta\":\"1 2 3\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n",
+		}
+		transport := NewOpenAIProbeTransport(upstream, nil)
+
+		_, err := transport.Call(context.Background(), account, "codex", "gpt-6-astra", "数字挑战")
+		require.NoError(t, err)
+		req := upstream.request
+		raw, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(raw, &body))
+
+		wantInstallID := resolveConvergedInstallationID(account, seed)
+		wantSessionID := resolveConvergedSessionID(seed)
+		cm := body["client_metadata"].(map[string]any)
+		require.Equal(t, wantInstallID, req.Header.Get("x-codex-installation-id"))
+		require.Equal(t, wantInstallID, cm["x-codex-installation-id"])
+		require.Equal(t, wantSessionID, req.Header.Get("session_id"))
+		require.Equal(t, wantSessionID, req.Header.Get("conversation_id"))
+		require.Equal(t, wantSessionID, req.Header.Get("session-id"))
+		require.Equal(t, wantSessionID, cm["session_id"])
+		require.Equal(t, wantSessionID, body["prompt_cache_key"])
+		require.Equal(t, req.Header.Get("thread-id"), cm["thread_id"])
+		require.Equal(t, req.Header.Get("x-client-request-id"), cm["thread_id"])
+		require.Equal(t, req.Header.Get("x-codex-window-id"), cm["x-codex-window-id"])
+		require.Equal(t, req.Header.Get(openAIWSTurnMetadataHeader), cm[openAIWSTurnMetadataHeader])
+
+		var turnMeta map[string]any
+		require.NoError(t, json.Unmarshal([]byte(req.Header.Get(openAIWSTurnMetadataHeader)), &turnMeta))
+		require.Equal(t, wantInstallID, turnMeta["installation_id"])
+		require.Equal(t, wantSessionID, turnMeta["session_id"])
+		require.Equal(t, cm["turn_id"], turnMeta["turn_id"])
+
+		after, _ := json.Marshal(account)
+		require.JSONEq(t, string(before), string(after))
+	})
+}
