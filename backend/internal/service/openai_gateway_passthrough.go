@@ -1693,6 +1693,17 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 		}
 		return statusCode, s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, accountHeaders, payload, model)
 	default:
+		if isOpenAIOAuthAccount(account) && isOpenAIOAuthOverloadError(statusCode, message, payload) {
+			ctx := context.Background()
+			if c != nil && c.Request != nil {
+				ctx = c.Request.Context()
+			}
+			model := firstNonEmpty(canonicalModel...)
+			if model == "" {
+				model = firstNonEmpty(gjson.GetBytes(payload, "model").String(), gjson.GetBytes(payload, "response.model").String())
+			}
+			return statusCode, s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, headers, payload, model)
+		}
 		return statusCode, false
 	}
 }
@@ -1701,10 +1712,11 @@ func openAIStreamFailedEventRetryableOnSameAccount(account *Account, payload []b
 	if account == nil {
 		return false
 	}
-	// 容量降载是请求级信号，不是账号级故障：上游只是让本次请求稍后再试。
-	// 换账号并不改变被降载的因素（客户端身份、模型容量都与账号无关），
-	// 只会让单个请求把整池账号逐个消耗掉，最终仍以同一个错误告终。
-	// 因此先在同一账号上做有界重试，用尽后才按常规流程切号。
+	// OpenAI OAuth 账号收到 overload 已即刻置为临时不可调度 10 分钟，不再同账号重试而直接切号。
+	if isOpenAIOAuthAccount(account) && isOpenAIOAuthOverloadError(0, message, payload) {
+		return false
+	}
+	// 非 OAuth 账号的容量降载继续走同账号有界重试。
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}

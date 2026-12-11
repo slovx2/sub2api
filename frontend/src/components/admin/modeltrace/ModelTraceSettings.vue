@@ -15,7 +15,12 @@ const search = ref('')
 const autoSearch = ref('')
 const busy = ref(false)
 const loadError = ref(false)
-const protocols: ProbeProtocol[] = ['codex', 'bps']
+const protocols: ProbeProtocol[] = ['codex', 'bps', 'image']
+function protocolLabel(protocol: ProbeProtocol): string {
+  if (protocol === 'codex') return 'Codex'
+  if (protocol === 'bps') return 'BPS'
+  return t('modeltrace.protocolImage')
+}
 // 编辑、删除相邻行不改变当前行的身份，也不将界面标识发送给后端。
 const targetKeys = new WeakMap<ModelTraceTarget, number>()
 let nextTargetKey = 0
@@ -43,7 +48,7 @@ async function load() {
 }
 function toggleProtocol(protocol: ProbeProtocol, enabled: boolean) {
   if (!config.value) return
-  if (enabled) config.value.targets.push({ protocol, model: '', expected_model: '' })
+  if (enabled) config.value.targets.push({ protocol, model: protocol === 'image' ? 'gpt-image-2.6-flare' : '', expected_model: '' })
   else config.value.targets = config.value.targets.filter(target => target.protocol !== protocol)
 }
 function selectAll() { if (config.value) config.value.account_ids = accounts.value.map(a => a.id) }
@@ -97,7 +102,7 @@ onMounted(load)
         <label class="space-y-1 text-sm"><span>{{ t('modeltrace.concurrency') }}</span><input v-model.number="config.concurrency" class="input" type="number" min="1" max="50" step="1"></label>
       </div>
       <fieldset v-for="protocol in protocols" :key="protocol" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-        <legend class="px-1 text-sm font-medium">{{ protocol === 'codex' ? 'Codex' : 'BPS' }}</legend>
+        <legend class="px-1 text-sm font-medium">{{ protocolLabel(protocol) }}</legend>
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="config.targets.some(t => t.protocol === protocol)" @change="toggleProtocol(protocol, ($event.target as HTMLInputElement).checked)">{{ t('modeltrace.enabledProtocol', { protocol }) }}</label>
         <template v-for="(target, index) in config.targets" :key="targetKey(target)">
           <div v-if="target.protocol === protocol" class="space-y-1">
@@ -106,7 +111,7 @@ onMounted(load)
               <label class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.expected') }}</span><input v-model="target.expected_model" class="input mt-1" maxlength="256" :placeholder="target.model || t('modeltrace.expected')"></label>
               <button type="button" class="btn btn-secondary" @click="config.targets.splice(index, 1)">{{ t('modeltrace.remove') }}</button>
             </div>
-            <p v-if="(target.expected_model.trim() || target.model.trim()) && !candidates.includes(target.expected_model.trim() || target.model.trim())" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.unknownModel') }}</p>
+            <p v-if="protocol !== 'image' && (target.expected_model.trim() || target.model.trim()) && !candidates.includes(target.expected_model.trim() || target.model.trim())" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.unknownModel') }}</p>
           </div>
         </template>
         <button v-if="config.targets.some(t => t.protocol === protocol)" type="button" class="btn btn-secondary text-xs" @click="config.targets.push({ protocol, model: '', expected_model: '' })">{{ t('modeltrace.add') }}</button>

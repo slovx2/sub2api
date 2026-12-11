@@ -24,6 +24,10 @@ func TestModelTraceSettingsValidation(t *testing.T) {
 	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: " gpt-6-astra "}}
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, "gpt-6-astra", cfg.Targets[0].ExpectedModel())
+	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "image", Model: " gpt-image-2.6-flare "})
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, "gpt-image-2.6-flare", cfg.Targets[1].ExpectedModel())
+	cfg.Targets = cfg.Targets[:1]
 	cfg.Targets[0].Expected = "gpt-5.6-luna"
 	require.Equal(t, "gpt-5.6-luna", cfg.Targets[0].ExpectedModel())
 	cfg.IntervalMinutes = 9

@@ -22,10 +22,16 @@ type capacityShedAccountRepoStub struct {
 	AccountRepository // 嵌入接口，未实现的方法会 panic（不应被调用）
 
 	tempUnschedCalls int
+	lastID           int64
+	lastUntil        time.Time
+	lastReason       string
 }
 
-func (r *capacityShedAccountRepoStub) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
+func (r *capacityShedAccountRepoStub) SetTempUnschedulable(_ context.Context, id int64, until time.Time, reason string) error {
 	r.tempUnschedCalls++
+	r.lastID = id
+	r.lastUntil = until
+	r.lastReason = reason
 	return nil
 }
 
@@ -61,20 +67,24 @@ func TestTempUnscheduleRetryableErrorSkipsRequestScopedTransient(t *testing.T) {
 	})
 }
 
-// 非池模式账号同样要先在同账号重试：换号不改变降载因素。
+// 非 OAuth（API Key）账号收到容量降载仍在同账号重试；OpenAI OAuth 账号收到 overload
+// 会即刻临时不可调度 10 分钟，因此不再同账号原地重试而直接切号。
 func TestStreamFailedEventCapacityShedRetriesOnSameAccount(t *testing.T) {
-	nonPool := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	apiKeyAcc := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	oauthAcc := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 
 	for _, code := range []string{"server_is_overloaded", "slow_down"} {
 		payload := []byte(`{"type":"response.failed","response":{"error":{"code":"` + code + `"}}}`)
 		require.True(t, isOpenAIUpstreamCapacityShedEvent(payload), code)
-		require.True(t, openAIStreamFailedEventRetryableOnSameAccount(nonPool, payload, "overloaded"), code)
+		require.True(t, openAIStreamFailedEventRetryableOnSameAccount(apiKeyAcc, payload, "overloaded"), code)
+		require.False(t, openAIStreamFailedEventRetryableOnSameAccount(oauthAcc, payload, "overloaded"), code)
 	}
 
 	// 非降载的 failed 事件在非池模式下仍不做同账号重试，避免放大改动面。
 	other := []byte(`{"type":"response.failed","response":{"error":{"code":"server_error"}}}`)
 	require.False(t, isOpenAIUpstreamCapacityShedEvent(other))
-	require.False(t, openAIStreamFailedEventRetryableOnSameAccount(nonPool, other, "boom"))
+	require.False(t, openAIStreamFailedEventRetryableOnSameAccount(apiKeyAcc, other, "boom"))
+	require.False(t, openAIStreamFailedEventRetryableOnSameAccount(oauthAcc, other, "boom"))
 }
 
 func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
@@ -95,17 +105,36 @@ func TestOpenAIHTTPCapacityShedIsRequestScopedForOAuthAccounts(t *testing.T) {
 	require.Zero(t, repo.tempUnschedCalls)
 
 	rateLimitService := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
-	gateway := &OpenAIGatewayService{rateLimitService: rateLimitService}
-	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	gateway := &OpenAIGatewayService{accountRepo: repo, rateLimitService: rateLimitService}
+
+	// 非 OAuth（API Key）账号保持原请求级降载行为：不写临时不可调度。
+	apiKeyAccount := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	require.False(t, gateway.handleOpenAIAccountUpstreamError(
 		context.Background(),
-		account,
+		apiKeyAccount,
 		http.StatusBadRequest,
 		nil,
 		payload,
 		"gpt-5",
 	))
 	require.Zero(t, repo.tempUnschedCalls)
+
+	// OpenAI OAuth 账号收到 overload 一次即触发 10 分钟临时不可调度。
+	before := time.Now()
+	oauthAccount := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	require.True(t, gateway.handleOpenAIAccountUpstreamError(
+		context.Background(),
+		oauthAccount,
+		http.StatusBadRequest,
+		nil,
+		payload,
+		"gpt-5",
+	))
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, int64(1), repo.lastID)
+	require.WithinDuration(t, before.Add(10*time.Minute), repo.lastUntil, 5*time.Second)
+	require.Contains(t, repo.lastReason, "overload")
+	require.True(t, gateway.isOpenAIAccountRuntimeBlocked(oauthAccount))
 }
 
 // 上游降载的真实序列是「event: error → event: response.failed」。error 帧不算
@@ -185,7 +214,11 @@ func TestOpenAIStreamMetadataAndKeepaliveBeforeOverloadFailOver(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+			repo := &capacityShedAccountRepoStub{}
+			svc := &OpenAIGatewayService{
+				accountRepo: repo,
+				cfg:         &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
@@ -200,8 +233,9 @@ func TestOpenAIStreamMetadataAndKeepaliveBeforeOverloadFailOver(t *testing.T) {
 			require.Error(t, err)
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
-			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.False(t, failoverErr.RetryableOnSameAccount)
 			require.True(t, failoverErr.RequestScopedTransient)
+			require.Equal(t, 1, repo.tempUnschedCalls)
 			require.Equal(t, http.StatusServiceUnavailable, failoverErr.ClientStatusCode)
 			require.Contains(t, failoverErr.ClientMessage, "servers are currently overloaded")
 			require.False(t, c.Writer.Written())
@@ -252,7 +286,7 @@ func TestOpenAIStreamKeepaliveOnlyFailureDoesNotRecordFirstToken(t *testing.T) {
 			}
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
-			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.False(t, failoverErr.RetryableOnSameAccount)
 			require.True(t, failoverErr.RequestScopedTransient)
 			require.Empty(t, rec.Body.String())
 		})
@@ -266,7 +300,8 @@ func TestOpenAIStreamCapacityShedErrorFramePrecedingFailedStillFailsOver(t *test
 	cfg := &config.Config{
 		Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
 	}
-	svc := &OpenAIGatewayService{cfg: cfg}
+	repo := &capacityShedAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: cfg}
 
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -295,8 +330,9 @@ func TestOpenAIStreamCapacityShedErrorFramePrecedingFailedStillFailsOver(t *test
 	require.Error(t, err)
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
-	require.True(t, failoverErr.RetryableOnSameAccount)
+	require.False(t, failoverErr.RetryableOnSameAccount)
 	require.True(t, failoverErr.RequestScopedTransient)
+	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.False(t, c.Writer.Written())
 	require.Empty(t, rec.Body.String())
 }
@@ -482,4 +518,37 @@ func TestCodexOutboundVersionHasSingleSource(t *testing.T) {
 	require.GreaterOrEqual(t, CompareVersions(codexCLIVersion, codexUpstreamMinVersion), 0,
 		"codexCLIVersion=%q 不得低于上游最低门槛 %q", codexCLIVersion, codexUpstreamMinVersion,
 	)
+}
+
+func TestOpenAIOAuthWSAndImageOverloadTriggersTempUnschedulable10m(t *testing.T) {
+	t.Run("WS response.failed server_is_overloaded 触发 OAuth 临时不可调度 10 分钟", func(t *testing.T) {
+		repo := &capacityShedAccountRepoStub{}
+		svc := &OpenAIGatewayService{accountRepo: repo}
+		oauthAcc := &Account{ID: 77, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		payload := []byte(`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded."}}}`)
+
+		before := time.Now()
+		applied := svc.handleOpenAIWSFailureAccountSideEffects(context.Background(), oauthAcc, "gpt-6.1-sol", http.Header{}, payload)
+		require.True(t, applied)
+		require.Equal(t, 1, repo.tempUnschedCalls)
+		require.Equal(t, int64(77), repo.lastID)
+		require.WithinDuration(t, before.Add(10*time.Minute), repo.lastUntil, 5*time.Second)
+	})
+
+	t.Run("WS error 帧 overloaded 触发 OAuth 临时不可调度 10 分钟，API Key 不触发", func(t *testing.T) {
+		repo := &capacityShedAccountRepoStub{}
+		svc := &OpenAIGatewayService{accountRepo: repo}
+		payload := []byte(`{"type":"error","error":{"type":"server_error","message":"overloaded"}}`)
+
+		apiKeyAcc := &Account{ID: 88, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		svc.handleOpenAIWSErrorEventTransientFailure(context.Background(), apiKeyAcc, "gpt-6.1-sol", http.Header{}, payload)
+		require.Zero(t, repo.tempUnschedCalls)
+
+		before := time.Now()
+		oauthAcc := &Account{ID: 89, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		svc.handleOpenAIWSErrorEventTransientFailure(context.Background(), oauthAcc, "gpt-6.1-sol", http.Header{}, payload)
+		require.Equal(t, 1, repo.tempUnschedCalls)
+		require.Equal(t, int64(89), repo.lastID)
+		require.WithinDuration(t, before.Add(10*time.Minute), repo.lastUntil, 5*time.Second)
+	})
 }

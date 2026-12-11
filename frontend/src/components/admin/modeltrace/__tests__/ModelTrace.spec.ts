@@ -258,4 +258,25 @@ describe('ModelTrace 设置', () => {
     expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ account_ids: [3, 7] }))
     wrapper.unmount()
   })
+  it('启用图片探测协议时自动预填 2.6 模型且不提示指纹库未收录警告', async () => {
+    api.get.mockResolvedValue({
+      config: { enabled: true, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [], interval_minutes: 60, concurrency: 5 },
+      accounts: [{ id: 1, name: 'test' }],
+      candidates: ['gpt-6-astra'],
+      bank_version: 'bank',
+    })
+    api.save.mockImplementation(async value => JSON.parse(JSON.stringify(value)))
+    const wrapper = mount(ModelTraceSettings, { global: { plugins: [i18n()] } })
+    await flushPromises()
+    const imageCheckbox = wrapper.findAll('fieldset').find(fs => fs.text().includes('图片探测'))!.get('input[type="checkbox"]')
+    await imageCheckbox.setValue(true)
+    expect(wrapper.text()).not.toContain('预期模型尚未收录')
+    await wrapper.findAll('button').find(b => b.text() === '保存探测设置')!.trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(expect.objectContaining({
+      interval_minutes: 60,
+      targets: [{ protocol: 'image', model: 'gpt-image-2.6-flare', expected_model: '' }],
+    }))
+    wrapper.unmount()
+  })
 })

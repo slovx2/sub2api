@@ -127,7 +127,7 @@ func ModelTraceEncodeCursor(entry ModelTraceHistoryEntry) string {
 
 func (s *ModelTraceService) History(ctx context.Context, id int64, protocol, model, cursor string) (ModelTraceHistoryPage, error) {
 	query := ModelTraceHistoryQuery{AccountID: id, Protocol: protocol, Model: strings.TrimSpace(model)}
-	if id <= 0 || protocol != "" && protocol != "codex" && protocol != "bps" || len(model) > 256 {
+	if id <= 0 || protocol != "" && !isValidModelTraceProtocol(protocol) || len(model) > 256 {
 		return ModelTraceHistoryPage{}, infraerrors.BadRequest("INVALID_MODELTRACE_HISTORY", "探测历史筛选无效")
 	}
 	if cursor != "" {

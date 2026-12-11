@@ -580,6 +580,10 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		upstreamMsg,
 		retryableOnSameAccount || oauth429Retry,
 	)
+	if isOpenAIOAuthAccount(account) && shouldDisable && isOpenAIOAuthOverloadError(statusCode, upstreamMsg, responseBody) {
+		// OAuth 账号已因 overload 置为临时不可调度 10 分钟，直接切下一个账号，不再原地重试。
+		failoverErr.RetryableOnSameAccount = false
+	}
 	if oauth429Retry {
 		failoverErr.SameAccountRetryDeadline = s.openAIOAuth429RetryDeadline(account)
 		failoverErr.SameAccountRetryDelay = openAIOAuth429SameAccountRetryDelay(responseHeaders, failoverErr.SameAccountRetryDeadline)

@@ -11,5 +11,5 @@ export default {
     unknownModel: '预期模型尚未收录，无法识别为该模型。', bank: '评分仅在指纹库候选范围内比较；未收录模型也可能被归入现有候选。',
     save: '保存探测设置', run: '立即探测', saved: '探测设置已保存', queued: '已提交 {accepted} 个账号，{running} 个运行中或已排队，{unavailable} 个不可执行。',
     error: '操作失败', loading: '加载中…', dirty: '请先保存配置再立即探测。', disabled: '已停用', running: '探测中', matched: '匹配', mismatched: '不匹配',
-    pending: '待探测', uncertain: '无法确定', failed: '无法判定', actual: '实际请求', retry: '重试', empty: '没有符合条件的账号', enabledProtocol: '启用 {protocol}',
+    pending: '待探测', uncertain: '无法确定', failed: '无法判定', actual: '实际请求', retry: '重试', empty: '没有符合条件的账号', enabledProtocol: '启用 {protocol}', protocolImage: '图片探测 (Image)',
 }

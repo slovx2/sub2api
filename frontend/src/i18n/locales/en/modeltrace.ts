@@ -11,5 +11,5 @@ export default {
     unknownModel: 'The expected model is not in the fingerprint bank and cannot be identified.', bank: 'Probabilities compare only the fingerprint candidates. Unlisted models may match an existing candidate.',
     save: 'Save probe settings', run: 'Probe now', saved: 'Probe settings saved', queued: 'Queued {accepted} accounts; {running} running or queued; {unavailable} unavailable.',
     error: 'Operation failed', loading: 'Loading…', dirty: 'Save settings before probing.', disabled: 'Disabled', running: 'Probing', matched: 'Matched', mismatched: 'Mismatched',
-    pending: 'Pending', uncertain: 'Uncertain', failed: 'Undetermined', actual: 'Upstream request', retry: 'Retry', empty: 'No eligible accounts', enabledProtocol: 'Enable {protocol}',
+    pending: 'Pending', uncertain: 'Uncertain', failed: 'Undetermined', actual: 'Upstream request', retry: 'Retry', empty: 'No eligible accounts', enabledProtocol: 'Enable {protocol}', protocolImage: 'Image Probe',
 }

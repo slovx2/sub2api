@@ -1,6 +1,6 @@
 import { apiClient } from '../client'
 
-export type ProbeProtocol = 'codex' | 'bps'
+export type ProbeProtocol = 'codex' | 'bps' | 'image'
 export interface ModelTraceTarget { protocol: ProbeProtocol; model: string; expected_model: string }
 export interface ModelTraceConfig {
   enabled: boolean

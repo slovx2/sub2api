@@ -48,7 +48,7 @@ watch(() => [props.show, props.accountId] as const, ([show]) => {
     <form class="mb-4 flex flex-wrap gap-2" @submit.prevent="load()">
       <select v-model="protocol" class="input w-auto" :aria-label="t('modeltrace.protocol')">
         <option value="">{{ t('modeltrace.allProtocols') }}</option>
-        <option value="bps">BPS</option><option value="codex">Codex</option>
+        <option value="bps">BPS</option><option value="codex">Codex</option><option value="image">{{ t('modeltrace.protocolImage') }}</option>
       </select>
       <input v-model="model" class="input max-w-xs" maxlength="256" :placeholder="t('modeltrace.request')" :aria-label="t('modeltrace.request')">
       <button type="submit" class="btn btn-secondary" :disabled="busy">{{ t('modeltrace.filter') }}</button>
@@ -66,7 +66,7 @@ watch(() => [props.show, props.accountId] as const, ([show]) => {
         <tbody>
           <tr v-for="item in items" :key="item.id" class="border-b align-top dark:border-gray-700">
             <td class="whitespace-nowrap p-2">{{ new Date(item.finished_at).toLocaleString() }}</td>
-            <td class="p-2">{{ item.protocol === 'bps' ? 'BPS' : 'Codex' }}</td>
+            <td class="p-2">{{ item.protocol === 'bps' ? 'BPS' : item.protocol === 'image' ? t('modeltrace.protocolImage') : 'Codex' }}</td>
             <td class="break-all p-2">{{ item.model }}</td><td class="break-all p-2">{{ item.expected_model }}</td>
             <td class="p-2" :class="item.verdict === 'matched' ? 'text-green-600' : item.status === 'pending' ? 'text-gray-500' : 'text-red-600'">
               <template v-if="item.status === 'success'">

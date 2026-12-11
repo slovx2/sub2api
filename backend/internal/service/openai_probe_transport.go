@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
 	"github.com/google/uuid"
+	"github.com/tidwall/gjson"
 )
 
 // applyModelTraceCodexHeaders 仅构造探测身份，复用现有纯函数，不改变 Codex 业务链路。
@@ -55,6 +56,7 @@ type ProbeReply struct {
 	Text          string
 	Status        int
 	UpstreamModel string
+	ResponseModel string
 }
 
 // 凭证错误无法通过重复挑战恢复，直接结束当前组合。
@@ -167,6 +169,40 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 			applyOpenAICodexBetaFeatures(nil, account, req.Header)
 			setOpenAICodexRoutingHintFromBody(req.Header, account, body)
 		}
+	} else if protocol == "image" {
+		if !usesCodexDirectImages(mapped) {
+			return reply, errors.New("模型不支持图片直调探测")
+		}
+		// 最小成本图片探测：单张 1024x1024、low 画质、webp，2.6 系列额外附带 complexity=low。
+		imagePayload := map[string]any{
+			"model":         mapped,
+			"prompt":        "a simple solid blue dot on white background",
+			"size":          "1024x1024",
+			"quality":       "low",
+			"output_format": "webp",
+		}
+		if strings.HasPrefix(mapped, "gpt-image-2.6-") {
+			imagePayload["complexity"] = "low"
+		}
+		body, _ := json.Marshal(imagePayload)
+		imageURL := strings.TrimSuffix(chatgptCodexAPIURL, "/responses") + "/images/generations"
+		req, err = http.NewRequestWithContext(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI), http.MethodPost, imageURL, bytes.NewReader(body))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			applyModelTraceCodexHeaders(req, account)
+			req.Header.Set("Accept", "application/json")
+			// 对齐 Codex 防反代头：复用账号级稳定/收敛 installation_id、特性头与路由提示头。
+			installationID := resolveModelTraceCodexInstallationID(account)
+			if ids := resolveCodexFingerprintIDs(account, "", account.GetCodexFingerprintMode()); ids != nil && ids.installationID != "" {
+				installationID = ids.installationID
+			}
+			req.Header.Set("x-codex-installation-id", installationID)
+			enforceCodexIdentityHeadersWithUA(req.Header, account.GetOpenAIUserAgent())
+			account.ApplyHeaderOverrides(req.Header)
+			applyOpenAICodexBetaFeatures(nil, account, req.Header)
+			setOpenAICodexRoutingHintFromBody(req.Header, account, body)
+		}
 	} else {
 		return reply, errors.New("不支持的探测协议")
 	}
@@ -179,7 +215,7 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 		proxy = account.Proxy.URL()
 	}
 	var profile *tlsfingerprint.Profile
-	if p.profiles != nil && protocol == "codex" {
+	if p.profiles != nil && (protocol == "codex" || protocol == "image") {
 		profile = p.profiles.ResolveTLSProfile(account)
 	}
 	var resp *http.Response
@@ -195,6 +231,22 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 	reply.Status = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
 		return reply, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if protocol == "image" {
+		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if readErr != nil {
+			return reply, errors.New("图片探测响应读取中断")
+		}
+		results, parseErr := parseCodexDirectImagesResponse(rawResp)
+		if parseErr != nil {
+			return reply, errors.New("图片探测响应无效")
+		}
+		responseModel := strings.TrimSpace(gjson.GetBytes(rawResp, "model").String())
+		if responseModel == "" && len(results) > 0 {
+			responseModel = strings.TrimSpace(results[0].Model)
+		}
+		reply.ResponseModel = responseModel
+		return reply, nil
 	}
 	var stream io.Reader = resp.Body
 	if bridge != nil {

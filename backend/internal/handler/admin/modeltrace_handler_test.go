@@ -258,6 +258,9 @@ func TestModelTraceHistoryEndpoint(t *testing.T) {
 	require.Equal(t, "test", repo.query.Model)
 	require.EqualValues(t, 42, repo.query.Before.ID)
 	require.Equal(t, "[]", gjson.Get(rec.Body.String(), "data.items").Raw)
+	rec = request("?account_id=7&protocol=image&model=gpt-image-2.6-flare")
+	require.Equal(t, 200, rec.Code)
+	require.Equal(t, "image", repo.query.Protocol)
 	repo.err = errors.New("history unavailable")
 	require.Equal(t, 500, request("?account_id=7").Code)
 }

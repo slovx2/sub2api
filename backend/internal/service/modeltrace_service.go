@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -419,9 +420,46 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	defer cancel()
 	result := ModelTraceResult{AccountID: id, Protocol: target.Protocol, Model: target.Model, Status: "error", BankVersion: modeltrace.Version(), StartedAt: time.Now()}
-	outputs := []modeltrace.Output{}
 	// 每个目标读取一次最新账号；挑战之间复用只读快照，不介入凭证刷新。
 	account, accountErr := s.accounts.GetByID(ctx, id)
+	if target.Protocol == "image" {
+		result.BankVersion = "image-model-check"
+		if accountErr != nil || !ModelTraceEligible(account) {
+			result.Error = "账号不可探测"
+		} else {
+			requestCtx, stop := context.WithTimeout(ctx, 240*time.Second)
+			reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, "")
+			stop()
+			result.UpstreamModel = reply.UpstreamModel
+			sample := ModelTraceSample{HTTPStatus: reply.Status}
+			if err != nil {
+				sample.Error = err.Error()
+				result.Error = sample.Error
+			} else {
+				// 图片探测成功出图时，优先采用上游实际声明的模型名（风控降级会返回 gpt-image-2-codex 等）；
+				// 若上游未覆写模型名（正常未降级响应可能省略 model 字段），按实际请求的模型名记为预测结果。
+				prediction := strings.TrimSpace(reply.ResponseModel)
+				if prediction == "" {
+					prediction = strings.TrimSpace(reply.UpstreamModel)
+				}
+				if prediction == "" {
+					prediction = target.Model
+				}
+				result.Status = "success"
+				result.Error = ""
+				result.Prediction = prediction
+				result.Probability = 1
+			}
+			result.Samples = append(result.Samples, sample)
+		}
+		if ctx.Err() != nil && result.Status != "success" {
+			result.Status = "error"
+			result.Error = "探测超时或已取消"
+		}
+		result.FinishedAt = time.Now()
+		return result
+	}
+	outputs := []modeltrace.Output{}
 	for _, challenge := range modeltrace.Challenges {
 		if len(outputs) == 3 || ctx.Err() != nil {
 			break

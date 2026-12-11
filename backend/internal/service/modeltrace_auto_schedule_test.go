@@ -261,3 +261,48 @@ func TestModelTraceAutoScheduleFollowsCompletedRounds(t *testing.T) {
 	require.False(t, schedulable)
 	require.Equal(t, []bool{true, false, true, false}, writes)
 }
+
+func TestModelTraceImageProbeSingleRequestAndAutoSchedule(t *testing.T) {
+	a := *probeTestAccount()
+	svc, _, _ := modelTraceReviewService(t, a)
+	target := ModelTraceTarget{Protocol: "image", Model: "gpt-image-2.6-flare"}
+	var calls atomic.Int32
+	var respModel atomic.Value
+	respModel.Store("")
+	var fail atomic.Bool
+	svc.caller = modelTraceCallerFunc(func(_ context.Context, _ *Account, protocol, model, _ string) (ProbeReply, error) {
+		calls.Add(1)
+		require.Equal(t, "image", protocol)
+		if fail.Load() {
+			return ProbeReply{Status: 403, UpstreamModel: model}, fmt.Errorf("HTTP 403")
+		}
+		return ProbeReply{Status: 200, UpstreamModel: model, ResponseModel: respModel.Load().(string)}, nil
+	})
+
+	// 1. 正常响应（上游未覆写模型名）只发 1 次请求，判定匹配。
+	res := svc.probe(context.Background(), a.ID, target)
+	require.EqualValues(t, 1, calls.Load())
+	require.Equal(t, "success", res.Status)
+	require.Equal(t, "gpt-image-2.6-flare", res.Prediction)
+	require.Equal(t, "matched", ModelTraceVerdict(res, target.ExpectedModel()))
+	on := true
+	require.Equal(t, &on, modelTraceAutoSchedule([]ModelTraceTarget{target}, []ModelTraceResult{res}))
+
+	// 2. 风控降级返回 gpt-image-2-codex：判定不匹配，关闭自动调度。
+	respModel.Store("gpt-image-2-codex")
+	res = svc.probe(context.Background(), a.ID, target)
+	require.EqualValues(t, 2, calls.Load())
+	require.Equal(t, "success", res.Status)
+	require.Equal(t, "gpt-image-2-codex", res.Prediction)
+	require.Equal(t, "mismatched", ModelTraceVerdict(res, target.ExpectedModel()))
+	off := false
+	require.Equal(t, &off, modelTraceAutoSchedule([]ModelTraceTarget{target}, []ModelTraceResult{res}))
+
+	// 3. 请求失败（无法判定）：等同于不匹配，关闭自动调度。
+	fail.Store(true)
+	res = svc.probe(context.Background(), a.ID, target)
+	require.EqualValues(t, 3, calls.Load())
+	require.Equal(t, "error", res.Status)
+	require.Equal(t, "mismatched", ModelTraceVerdict(res, target.ExpectedModel()))
+	require.Equal(t, &off, modelTraceAutoSchedule([]ModelTraceTarget{target}, []ModelTraceResult{res}))
+}

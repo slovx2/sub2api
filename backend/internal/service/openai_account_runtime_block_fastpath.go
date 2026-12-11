@@ -7,18 +7,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"github.com/tidwall/gjson"
 )
 
 const (
-	openAIAccountStateUpdateTimeout       = 5 * time.Second
-	openAIOAuth429FallbackCooldown        = 5 * time.Second
-	openAIOAuth429RetryWindow             = 2 * time.Minute
-	openAIOAuth429RetryDelay              = 500 * time.Millisecond
-	openAIOAuth429MaxRetryDelay           = 8 * time.Second
-	openAIOAuth429MaxAccountAttempts      = 3
-	openAIStopSchedulingBridgeCooldown    = 2 * time.Minute
-	openAIOAuth429StormWindow             = 10 * time.Second
-	openAIOAuth429StormMaxAccountSwitches = 1
+	openAIAccountStateUpdateTimeout             = 5 * time.Second
+	openAIOAuth429FallbackCooldown              = 5 * time.Second
+	openAIOAuth429RetryWindow                   = 2 * time.Minute
+	openAIOAuth429RetryDelay                    = 500 * time.Millisecond
+	openAIOAuth429MaxRetryDelay                 = 8 * time.Second
+	openAIOAuth429MaxAccountAttempts            = 3
+	openAIStopSchedulingBridgeCooldown          = 2 * time.Minute
+	openAIOAuth429StormWindow                   = 10 * time.Second
+	openAIOAuth429StormMaxAccountSwitches       = 1
+	openAIOAuthOverloadTempUnschedulableTimeout = 10 * time.Minute
 )
 
 // OpenAIOAuth429FailoverState tracks the request-local follow-up budget after
@@ -90,6 +92,72 @@ func isOpenAIAccount(account *Account) bool {
 	return account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok)
 }
 
+// isOpenAIOAuthOverloadError 识别 OpenAI OAuth 正常请求收到的 overload 风控信号，
+// 包含 HTTP 529、server_is_overloaded / slow_down / overloaded 错误码及结构化错误消息中的 overloaded。
+func isOpenAIOAuthOverloadError(statusCode int, upstreamMsg string, responseBody []byte) bool {
+	if statusCode == 529 || isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(strings.TrimSpace(upstreamMsg)), "overloaded") {
+		return true
+	}
+	if len(responseBody) == 0 {
+		return false
+	}
+	if !gjson.ValidBytes(responseBody) {
+		return strings.Contains(strings.ToLower(string(responseBody)), "overloaded")
+	}
+	for _, path := range []string{"error.code", "response.error.code", "code"} {
+		code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, path).String()))
+		if code == "overloaded" || code == "overloaded_error" || code == "server_is_overloaded" || code == "slow_down" {
+			return true
+		}
+	}
+	for _, path := range []string{"error.message", "response.error.message", "message"} {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, path).String())), "overloaded") {
+			return true
+		}
+	}
+	return false
+}
+
+// handleOpenAIOAuthOverloadTempUnschedulable 在 OpenAI OAuth 正常业务请求收到 overload 时，
+// 视为账号触发风控，单次即刻置为临时不可调度 10 分钟（不修改永久 schedulable 开关，不影响定时探测自动开关）。
+func (s *OpenAIGatewayService) handleOpenAIOAuthOverloadTempUnschedulable(ctx context.Context, account *Account, statusCode int, responseBody []byte) bool {
+	if s == nil || !isOpenAIOAuthAccount(account) || !isOpenAIOAuthOverloadError(statusCode, "", responseBody) {
+		return false
+	}
+	now := time.Now()
+	until := now.Add(openAIOAuthOverloadTempUnschedulableTimeout)
+	reason := "OpenAI OAuth overload temporary unschedulable (10m)"
+	if msg := strings.TrimSpace(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(responseBody))); msg != "" {
+		reason += ": " + truncateForLog([]byte(msg), 256)
+	}
+	s.BlockAccountScheduling(account, until, "openai_oauth_overload")
+	repo := s.accountRepo
+	if repo == nil && s.rateLimitService != nil {
+		repo = s.rateLimitService.accountRepo
+	}
+	if repo != nil {
+		stateCtx, cancel := openAIAccountStateContext(ctx)
+		defer cancel()
+		if err := repo.SetTempUnschedulable(stateCtx, account.ID, until, reason); err != nil {
+			slog.Warn("openai_oauth_overload_temp_unschedulable_failed",
+				"account_id", account.ID,
+				"status_code", statusCode,
+				"until", until,
+				"error", err,
+			)
+		}
+	}
+	slog.Warn("openai_oauth_overload_temp_unschedulable",
+		"account_id", account.ID,
+		"status_code", statusCode,
+		"until", until,
+	)
+	return true
+}
+
 // handleOpenAIAccountUpstreamError expects canonicalModel to be the model used
 // for scheduling after applying account mapping exactly once.
 func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, canonicalModel ...string) bool {
@@ -101,8 +169,11 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 		scheduleOpenCodeGoUsageActivity(s.deferredService, account)
 	}
-	// Capacity shedding describes this request, not account health. Keep the
-	// account schedulable while the request-local retry budget handles recovery.
+	// OpenAI OAuth 正常请求收到 overload 错误时视为风控，单次即刻临时不可调度 10 分钟并切号。
+	if s != nil && s.handleOpenAIOAuthOverloadTempUnschedulable(ctx, account, statusCode, responseBody) {
+		return true
+	}
+	// 非 OAuth 账号（如 API Key）的容量降载仍按请求级信号处理，保留原有行为。
 	if account != nil && account.Platform == PlatformOpenAI && isOpenAIRequestScopedCapacityShed("", responseBody) {
 		return false
 	}

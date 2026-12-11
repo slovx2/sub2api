@@ -12,6 +12,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
 )
 
+func isValidModelTraceProtocol(protocol string) bool {
+	return protocol == "codex" || protocol == "bps" || protocol == "image"
+}
+
 const modelTraceSettingKey = "modeltrace"
 
 type ModelTraceTarget struct {
@@ -72,8 +76,8 @@ func (s *ModelTraceSettings) Validate() error {
 		t := &s.Targets[i]
 		t.Model = strings.TrimSpace(t.Model)
 		t.Expected = strings.TrimSpace(t.Expected)
-		if t.Protocol != "codex" && t.Protocol != "bps" {
-			return fmt.Errorf("协议只能为 codex 或 bps")
+		if !isValidModelTraceProtocol(t.Protocol) {
+			return fmt.Errorf("协议只能为 codex、bps 或 image")
 		}
 		if t.Model == "" || len(t.Model) > 256 || len(t.Expected) > 256 {
 			return fmt.Errorf("模型名不能为空且不能超过 256 字节")

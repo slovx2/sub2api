@@ -273,3 +273,70 @@ func TestModelTraceCodexAntiProxyHeadersAndFingerprint(t *testing.T) {
 		require.JSONEq(t, string(before), string(after))
 	})
 }
+
+func TestModelTraceImageProtocolMinimalProbeAndModelDetection(t *testing.T) {
+	t.Run("正常出图无降级模型名且携带最小成本参数与防反代头", func(t *testing.T) {
+		account := probeTestAccount()
+		seed := "22222222-3333-4444-8555-666666666666"
+		account.Extra[codexFingerprintModeExtraKey] = string(codexFingerprintDevice)
+		account.Extra[codexFingerprintSeedExtraKey] = seed
+		before, _ := json.Marshal(account)
+		upstream := &probeHTTP{
+			status: 200,
+			body:   `{"data":[{"b64_json":"aGVsbG8=","output_format":"webp","size":"1024x1024"}]}`,
+		}
+		transport := NewOpenAIProbeTransport(upstream, nil)
+
+		reply, err := transport.Call(context.Background(), account, "image", "gpt-image-2.6-flare", "")
+		require.NoError(t, err)
+		require.Equal(t, 200, reply.Status)
+		require.Equal(t, "gpt-image-2.6-flare", reply.UpstreamModel)
+		require.Empty(t, reply.ResponseModel)
+
+		req := upstream.request
+		require.NotNil(t, req)
+		require.Equal(t, "/backend-api/codex/images/generations", req.URL.Path)
+		require.Equal(t, "application/json", req.Header.Get("Accept"))
+		require.Empty(t, req.Header.Get("OpenAI-Beta"))
+		require.Equal(t, resolveConvergedInstallationID(account, seed), req.Header.Get("x-codex-installation-id"))
+		require.Equal(t, openAIRemoteCompactionV2Feature, req.Header.Get("x-codex-beta-features"))
+		require.Equal(t, "model=gpt-image-2.6-flare", req.Header.Get("x-codex-routing-hint"))
+
+		rawBody, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rawBody, &body))
+		require.Equal(t, "gpt-image-2.6-flare", body["model"])
+		require.Equal(t, "1024x1024", body["size"])
+		require.Equal(t, "low", body["quality"])
+		require.Equal(t, "low", body["complexity"])
+		require.Equal(t, "webp", body["output_format"])
+
+		after, _ := json.Marshal(account)
+		require.JSONEq(t, string(before), string(after))
+	})
+
+	t.Run("风控降级返回 gpt-image-2-codex 时透出 ResponseModel", func(t *testing.T) {
+		account := probeTestAccount()
+		upstream := &probeHTTP{
+			status: 200,
+			body:   `{"data":[{"b64_json":"aGVsbG8=","model":"gpt-image-2-codex","output_format":"webp"}]}`,
+		}
+		transport := NewOpenAIProbeTransport(upstream, nil)
+
+		reply, err := transport.Call(context.Background(), account, "image", "gpt-image-2.6-flare", "")
+		require.NoError(t, err)
+		require.Equal(t, "gpt-image-2-codex", reply.ResponseModel)
+	})
+
+	t.Run("非直调图片模型或空图片响应返回错误", func(t *testing.T) {
+		account := probeTestAccount()
+		transport := NewOpenAIProbeTransport(&probeHTTP{status: 200, body: `{"data":[]}`}, nil)
+
+		_, err := transport.Call(context.Background(), account, "image", "gpt-6-astra", "")
+		require.ErrorContains(t, err, "不支持图片直调探测")
+
+		_, err = transport.Call(context.Background(), account, "image", "gpt-image-2.6-flare", "")
+		require.ErrorContains(t, err, "图片探测响应无效")
+	})
+}
