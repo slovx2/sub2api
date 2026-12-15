@@ -63,6 +63,24 @@ func (h *AccountHandler) RunModelTrace(c *gin.Context) {
 	response.Success(c, result)
 }
 
+func (h *AccountHandler) TestModelTraceText(c *gin.Context) {
+	var req struct {
+		AccountID int64  `json:"account_id" binding:"gt=0"`
+		Model     string `json:"model" binding:"required,max=256"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "账号 ID 或探测模型无效")
+		return
+	}
+	result, err := h.modeltrace.TestText(c.Request.Context(), req.AccountID, req.Model)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, result)
+}
+
 func (h *AccountHandler) GetModelTraceHistory(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Query("account_id"), 10, 64)
 	if err != nil || id <= 0 {

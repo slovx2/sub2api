@@ -30,6 +30,8 @@ export interface ModelTraceHistoryEntry extends Omit<ModelTraceDetail, 'matched_
 export interface ModelTraceHistoryPage { items: ModelTraceHistoryEntry[]; next_cursor?: string }
 export const getModelTraceHistory = async (params: { account_id: number; protocol?: ProbeProtocol; model?: string; cursor?: string }) =>
   (await apiClient.get<ModelTraceHistoryPage>('/admin/modeltrace/history', { params })).data
+export const testModelTraceText = async (accountId: number, model: string, signal: AbortSignal) =>
+  (await apiClient.post<ModelTraceDetail>('/admin/modeltrace/test', { account_id: accountId, model }, { signal, timeout: 70000 })).data
 export interface ModelTraceSummary { enabled: boolean; running: boolean; auto_schedule: boolean; matched: number; mismatched: number; details: ModelTraceDetail[] }
 export interface ModelTraceSettingsResponse { config: ModelTraceConfig; accounts: { id: number; name: string; type: string }[]; candidates: string[]; bank_version: string }
 export const getModelTraceSettings = async () => (await apiClient.get<ModelTraceSettingsResponse>('/admin/settings/modeltrace')).data

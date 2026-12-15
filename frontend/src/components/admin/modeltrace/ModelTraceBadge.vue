@@ -91,6 +91,7 @@ function timestamp(value: string): string { return value && !value.startsWith('0
     </div>
     </div>
     </Teleport>
-    <ModelTraceHistory :show="historyOpen" :account-id="accountId" @close="closeHistory" />
+    <ModelTraceHistory :show="historyOpen" :account-id="accountId"
+      :text-models="summary.details.filter(d => d.protocol === 'text').map(d => d.model)" @close="closeHistory" />
   </span>
 </template>

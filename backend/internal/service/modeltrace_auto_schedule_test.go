@@ -295,6 +295,42 @@ func TestModelTraceTextProbeSingleRequestAndAutoSchedule(t *testing.T) {
 	}
 }
 
+func TestModelTraceManualTextDoesNotScheduleOrPersist(t *testing.T) {
+	ctx := context.Background()
+	a := *probeTestAccount()
+	a.Type, a.Schedulable = AccountTypeAPIKey, false
+	b := a
+	b.ID++
+	svc, _, cfg := modelTraceReviewService(t, a, b)
+	svc.repo = nil // 手动测试不应访问队列、连续匹配状态或历史。
+	cfg.Targets = []ModelTraceTarget{{Protocol: "text", Model: "gpt-6.3-astra"}}
+	cfg.AutoScheduleAccountIDs = []int64{a.ID}
+	require.NoError(t, svc.settings.SaveModelTraceSettings(ctx, cfg))
+	calls := 0
+	var reply string
+	svc.caller = modelTraceCallerFunc(func(_ context.Context, account *Account, protocol, model, prompt string) (ProbeReply, error) {
+		calls++
+		require.Equal(t, a.ID, account.ID)
+		require.Equal(t, "text", protocol)
+		require.Equal(t, "gpt-6.3-astra", model)
+		require.Equal(t, "叮咚鸡", prompt)
+		return ProbeReply{Text: reply, Status: 200}, nil
+	})
+	_, err := svc.TestText(ctx, a.ID, "unconfigured")
+	require.Error(t, err)
+	require.Zero(t, calls)
+	for i, text := range []string{"大狗叫！汪汪", "小猫叫", ""} {
+		reply = text
+		result, err := svc.TestText(ctx, a.ID, cfg.Targets[0].Model)
+		require.NoError(t, err)
+		require.Equal(t, &text, result.ActualReply)
+		require.Equal(t, i == 0, result.Verdict == "matched")
+		require.Equal(t, i+1, calls)
+	}
+	require.Empty(t, svc.accounts.(*modelTraceMultiAccounts).schedules)
+	require.Empty(t, svc.wake)
+}
+
 func TestModelTraceTextMismatchPreviewAndHistory(t *testing.T) {
 	cfg := DefaultModelTraceSettings()
 	cfg.Targets = []ModelTraceTarget{{Protocol: "text", Model: "gpt-6.3-astra"}}

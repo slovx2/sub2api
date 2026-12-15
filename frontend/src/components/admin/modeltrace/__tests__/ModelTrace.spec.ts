@@ -8,8 +8,8 @@ import ModelTraceHistory from '../ModelTraceHistory.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { ModelTraceSummary } from '@/api/admin/modeltrace'
 
-const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), run: vi.fn(), history: vi.fn(), success: vi.fn(), error: vi.fn() }))
-vi.mock('@/api/admin/modeltrace', () => ({ getModelTraceSettings: api.get, saveModelTraceSettings: api.save, runModelTrace: api.run, getModelTraceHistory: api.history }))
+const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), run: vi.fn(), test: vi.fn(), history: vi.fn(), success: vi.fn(), error: vi.fn() }))
+vi.mock('@/api/admin/modeltrace', () => ({ getModelTraceSettings: api.get, saveModelTraceSettings: api.save, runModelTrace: api.run, testModelTraceText: api.test, getModelTraceHistory: api.history }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({ showSuccess: api.success, showError: api.error }) }))
 const i18n = () => createI18n({ legacy: false, locale: 'zh', messages: { zh: { modeltrace: Object.fromEntries(Object.entries(zh).map(([key, value]) => [key, (ctx: { named: (key: string) => unknown }) => value.replace(/\{(\w+)\}/g, (_, name: string) => String(ctx.named(name)))])) } } })
 const summary = (): ModelTraceSummary => ({ enabled: true, running: false, auto_schedule: false, matched: 1, mismatched: 0, details: [
@@ -162,6 +162,38 @@ describe('ModelTrace 摘要', () => {
 
 describe('ModelTrace 历史', () => {
   const entry = (id: number) => ({ ...summary().details[0], id })
+  it('单独测试当前账号，展示完整回复，关闭后丢弃迟到的结果', async () => {
+    api.history.mockResolvedValueOnce({ items: [entry(1)] })
+    let finish!: (result: unknown) => void
+    api.test.mockResolvedValueOnce({ verdict: 'matched', actual_reply: '大狗叫！汪汪。' })
+      .mockResolvedValueOnce({ verdict: 'mismatched', actual_reply: '咯咯哒' })
+      .mockResolvedValueOnce({ error: 'HTTP 503' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ModelTraceHistory, { props: { show: true, accountId: 42, textModels: ['gpt-6.3-astra'] }, attachTo: document.body, global: { plugins: [i18n()] } })
+    await flushPromises()
+    const dialog = () => document.querySelector('[role="dialog"]')!
+    const button = dialog().querySelector<HTMLButtonElement>('form button[type="button"]')!
+    expect(button.textContent).toContain('手动测试')
+    for (const expected of ['大狗叫！汪汪。', '咯咯哒', 'HTTP 503']) {
+      button.click()
+      await flushPromises()
+      expect(dialog().querySelector('[role="status"]')!.textContent).toContain(expected)
+      expect(dialog().querySelectorAll('tbody tr')).toHaveLength(1)
+    }
+    expect(api.test).toHaveBeenCalledWith(42, 'gpt-6.3-astra', expect.any(AbortSignal))
+    expect(api.run).not.toHaveBeenCalled()
+    expect(api.history).toHaveBeenCalledTimes(1)
+    button.click()
+    await flushPromises()
+    expect(button.disabled).toBe(true)
+    await wrapper.setProps({ show: false })
+    expect(api.test.mock.calls[3][2].aborted).toBe(true)
+    await wrapper.setProps({ show: true, accountId: 43 })
+    finish({ actual_reply: '前一个账号' })
+    await flushPromises()
+    expect(dialog().textContent).not.toContain('前一个账号')
+    wrapper.unmount()
+  })
   it('游标分页保留已应用筛选，筛选变更后从第一页读取', async () => {
     api.history.mockResolvedValueOnce({ items: [entry(2)], next_cursor: 'next' }).mockResolvedValueOnce({ items: [entry(1)] }).mockResolvedValueOnce({ items: [] })
     const wrapper = mount(ModelTraceHistory, { props: { show: true, accountId: 42 }, attachTo: document.body, global: { plugins: [i18n()] } })

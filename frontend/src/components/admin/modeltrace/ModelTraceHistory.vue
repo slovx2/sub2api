@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import { getModelTraceHistory, type ModelTraceHistoryEntry, type ProbeProtocol } from '@/api/admin/modeltrace'
+import { getModelTraceHistory, testModelTraceText, type ModelTraceDetail, type ModelTraceHistoryEntry, type ProbeProtocol } from '@/api/admin/modeltrace'
+import { extractApiErrorMessage } from '@/utils/apiError'
 
-const props = defineProps<{ show: boolean; accountId: number }>()
+const props = defineProps<{ show: boolean; accountId: number; textModels?: string[] }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const protocol = ref<'' | ProbeProtocol>('')
@@ -16,6 +17,39 @@ const failed = ref(false)
 let requestGeneration = 0
 let applied: { protocol?: ProbeProtocol; model?: string } = {}
 const hasMore = computed(() => !!cursor.value)
+const testModel = ref('')
+const testing = ref(false)
+const testResult = ref<ModelTraceDetail>()
+const testError = ref('')
+let testRequest: AbortController | undefined
+
+function resetTest() {
+  testRequest?.abort()
+  testRequest = undefined
+  testing.value = false
+  testResult.value = undefined
+  testError.value = ''
+}
+onBeforeUnmount(resetTest)
+
+async function testOnce() {
+  if (testing.value || !testModel.value) return
+  resetTest()
+  const controller = new AbortController()
+  testRequest = controller
+  testing.value = true
+  try {
+    const result = await testModelTraceText(props.accountId, testModel.value, controller.signal)
+    if (!controller.signal.aborted) testResult.value = result
+  } catch (error) {
+    if (!controller.signal.aborted) testError.value = extractApiErrorMessage(error, t('modeltrace.testFailed'))
+  } finally {
+    if (testRequest === controller) {
+      testRequest = undefined
+      testing.value = false
+    }
+  }
+}
 
 async function load(more = false) {
   const generation = ++requestGeneration
@@ -37,6 +71,8 @@ async function load(more = false) {
   }
 }
 watch(() => [props.show, props.accountId] as const, ([show]) => {
+  resetTest()
+  testModel.value = props.textModels?.[0] ?? ''
   if (show) { protocol.value = ''; model.value = ''; void load() }
   else { requestGeneration++; busy.value = false }
 }, { immediate: true })
@@ -52,7 +88,26 @@ watch(() => [props.show, props.accountId] as const, ([show]) => {
       </select>
       <input v-model="model" class="input max-w-xs" maxlength="256" :placeholder="t('modeltrace.request')" :aria-label="t('modeltrace.request')">
       <button type="submit" class="btn btn-secondary" :disabled="busy">{{ t('modeltrace.filter') }}</button>
+      <div v-if="textModels?.length" class="ml-auto flex items-center gap-2">
+        <select v-if="textModels.length > 1" v-model="testModel" class="input w-auto" :aria-label="t('modeltrace.testModel')" :disabled="testing" @change="resetTest">
+          <option v-for="name in textModels" :key="name" :value="name">{{ name }}</option>
+        </select>
+        <button type="button" class="btn btn-primary" :title="t('modeltrace.manualHint')" :disabled="testing" @click="testOnce">
+          {{ t(testing ? 'modeltrace.testing' : 'modeltrace.manualTest') }}
+        </button>
+      </div>
     </form>
+    <div v-if="testResult || testError" role="status" class="mb-4 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm dark:border-gray-700 dark:bg-gray-900/40">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <strong>{{ t('modeltrace.manualTest') }}</strong>
+        <span class="text-gray-500 dark:text-gray-400">{{ testModel }}</span>
+        <span v-if="testResult?.actual_reply != null" :class="testResult.verdict === 'matched' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'">
+          {{ t(testResult.verdict === 'matched' ? 'modeltrace.matched' : 'modeltrace.mismatched') }}
+        </span>
+      </div>
+      <div v-if="testResult?.actual_reply != null" class="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{{ testResult.actual_reply.trim() ? testResult.actual_reply : t('modeltrace.emptyReply') }}</div>
+      <div v-else class="mt-1 text-red-600 dark:text-red-400">{{ testError || testResult?.error || t('modeltrace.testFailed') }}</div>
+    </div>
     <div v-if="failed" role="alert" class="mb-3 text-sm text-red-600">
       {{ t('modeltrace.historyError') }}
       <button class="ml-2 underline" type="button" @click="load(items.length > 0)">{{ t('modeltrace.retry') }}</button>

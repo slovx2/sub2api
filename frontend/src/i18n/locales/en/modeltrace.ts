@@ -1,5 +1,7 @@
 export default {
     actualReply: 'Actual reply', emptyReply: '(empty reply)',
+    manualTest: 'Test now', testing: 'Testing…', testModel: 'Test model',
+    manualHint: 'Send “叮咚鸡” to this account only. No probe history or scheduling changes.', testFailed: 'Test failed',
     history: 'Probe history · last 24 hours', historyHint: 'Expectations and verdicts are recorded at probe time. Later changes do not rewrite history.', historyExpected: 'Expected at probe time',
     protocol: 'Protocol', allProtocols: 'All protocols', filter: 'Filter / refresh', time: 'Completed', result: 'Verdict',
     noHistory: 'No probes in the last 24 hours', historyError: 'Unable to load probe history', loadMore: 'Load more',

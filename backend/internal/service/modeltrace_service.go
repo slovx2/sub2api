@@ -419,45 +419,69 @@ func (s *ModelTraceService) applyAutoSchedule(ctx context.Context, id int64, rou
 	}
 	slog.Info("modeltrace_auto_schedule", "account_id", id, "schedulable", *schedulable)
 }
+
+// TestText 只对当前账号执行一次已配置的文字测试，不访问探测队列、结果仓库或调度开关。
+func (s *ModelTraceService) TestText(ctx context.Context, id int64, model string) (ModelTraceDetail, error) {
+	cfg, err := s.Settings(ctx)
+	if err != nil {
+		return ModelTraceDetail{}, errors.New("读取探测配置失败")
+	}
+	for _, target := range cfg.Targets {
+		if id > 0 && target.Protocol == "text" && target.Model == model {
+			r := s.probeText(ctx, id, model)
+			return ModelTraceDetail{ModelTraceResult: r, Expected: modelTraceTextExpected, Verdict: ModelTraceVerdict(r, modelTraceTextExpected)}, nil
+		}
+	}
+	return ModelTraceDetail{}, errors.New("请选择已配置的文字探测模型")
+}
+
+func (s *ModelTraceService) probeText(parent context.Context, id int64, model string) ModelTraceResult {
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+	result := ModelTraceResult{AccountID: id, Protocol: "text", Model: model, Status: "error", BankVersion: "text-keyword", StartedAt: time.Now()}
+	account, err := s.accounts.GetByID(ctx, id)
+	if err != nil || !ModelTraceEligible(account) {
+		result.Error = "账号不可探测"
+	} else {
+		reply, err := s.caller.Call(ctx, account, "text", model, modelTraceTextPrompt)
+		result.UpstreamModel = reply.UpstreamModel
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			// PostgreSQL JSONB 不接受 NUL 字符，以可见符号代替。
+			actual := strings.ReplaceAll(reply.Text, "\x00", "␀")
+			result.ActualReply = &actual
+			if strings.Contains(reply.Text, modelTraceTextExpected) {
+				result.Status = "success"
+				result.Prediction = modelTraceTextExpected
+				result.Probability = 1
+			} else {
+				result.Error = "回复未包含「" + modelTraceTextExpected + "」"
+			}
+		}
+		result.Samples = []ModelTraceSample{{HTTPStatus: reply.Status, Error: result.Error}}
+	}
+	if ctx.Err() != nil && result.Status != "success" {
+		result.Error = "探测超时或已取消"
+	}
+	result.FinishedAt = time.Now()
+	return result
+}
+
 func (s *ModelTraceService) probe(parent context.Context, id int64, target ModelTraceTarget) ModelTraceResult {
+	if target.Protocol == "text" {
+		result := s.probeText(parent, id, target.Model)
+		// 定时探测只保留错答，手动测试则直接返回完整回复。
+		if result.Status == "success" {
+			result.ActualReply = nil
+		}
+		return result
+	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	defer cancel()
 	result := ModelTraceResult{AccountID: id, Protocol: target.Protocol, Model: target.Model, Status: "error", BankVersion: modeltrace.Version(), StartedAt: time.Now()}
 	// 每个目标读取一次最新账号；挑战之间复用只读快照，不介入凭证刷新。
 	account, accountErr := s.accounts.GetByID(ctx, id)
-	if target.Protocol == "text" {
-		result.BankVersion = "text-keyword"
-		if accountErr != nil || !ModelTraceEligible(account) {
-			result.Error = "账号不可探测"
-		} else {
-			requestCtx, stop := context.WithTimeout(ctx, 60*time.Second)
-			reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, modelTraceTextPrompt)
-			stop()
-			result.UpstreamModel = reply.UpstreamModel
-			sample := ModelTraceSample{HTTPStatus: reply.Status}
-			if err != nil {
-				sample.Error = err.Error()
-				result.Error = sample.Error
-			} else if !strings.Contains(reply.Text, modelTraceTextExpected) {
-				// PostgreSQL JSONB 不接受 NUL 字符，以可见符号代替，避免整次探测写入失败。
-				actual := strings.ReplaceAll(reply.Text, "\x00", "␀")
-				result.ActualReply = &actual
-				result.Error = "回复未包含「" + modelTraceTextExpected + "」"
-				sample.Error = result.Error
-			} else {
-				result.Status = "success"
-				result.Prediction = modelTraceTextExpected
-				result.Probability = 1
-			}
-			result.Samples = append(result.Samples, sample)
-		}
-		if ctx.Err() != nil && result.Status != "success" {
-			result.Status = "error"
-			result.Error = "探测超时或已取消"
-		}
-		result.FinishedAt = time.Now()
-		return result
-	}
 	outputs := []modeltrace.Output{}
 	for _, challenge := range modeltrace.Challenges {
 		if len(outputs) == 3 || ctx.Err() != nil {

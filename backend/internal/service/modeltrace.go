@@ -182,7 +182,7 @@ type ModelTraceResult struct {
 	Candidates     []modeltrace.Candidate `json:"candidates,omitempty"`
 	Samples        []ModelTraceSample     `json:"samples,omitempty"`
 	Error          string                 `json:"error,omitempty"`
-	// 仅文字探测已完成但未命中时记录；空串表示空回复，nil 表示没有可展示的回复。
+	// 手动测试返回完整回复，定时探测只存错答；空串表示空回复，nil 表示无可展示的回复。
 	ActualReply *string   `json:"actual_reply,omitempty"`
 	BankVersion string    `json:"bank_version"`
 	StartedAt   time.Time `json:"started_at"`
