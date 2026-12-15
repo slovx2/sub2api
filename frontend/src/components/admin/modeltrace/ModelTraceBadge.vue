@@ -75,14 +75,19 @@ function timestamp(value: string): string { return value && !value.startsWith('0
         <span class="text-green-600 dark:text-green-400">{{ t('modeltrace.matched') }} {{ summary.matched }}</span>
         <span class="text-gray-400">·</span>
         <span class="text-red-600 dark:text-red-400">{{ t('modeltrace.mismatched') }} {{ summary.mismatched }}</span>
+        <span v-if="summary.details.some(d => d.recheck)" class="text-amber-600 dark:text-amber-400">{{ t('modeltrace.recheck') }}</span>
       </button>
     <Teleport to="body">
     <div v-show="show" :id="tooltipID" ref="tooltip" role="tooltip" :style="position" class="fixed z-[99999] w-max max-w-[min(560px,90vw)] rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl before:absolute before:inset-x-0 before:-inset-y-2 before:-z-10 dark:bg-gray-800" @mouseleave="leave">
     <div class="max-h-80 space-y-2 overflow-y-auto">
       <div class="flex gap-2 font-medium"><span>ModelTrace</span><span v-if="!summary.enabled" class="text-gray-300">{{ t('modeltrace.disabled') }}</span><span v-else-if="summary.running">{{ t('modeltrace.running') }}</span><span v-if="summary.auto_schedule" class="text-amber-300">{{ t('modeltrace.autoScheduled') }}</span></div>
       <div v-for="detail in summary.details" :key="`${detail.protocol}/${detail.model}`" class="border-t border-white/15 pt-2">
-        <div class="break-all">{{ detail.protocol }} / {{ detail.model }} → {{ detail.expected_model }}</div>
-        <div :class="detail.verdict === 'matched' ? 'text-green-300' : detail.status === 'pending' ? 'text-gray-300' : 'text-red-300'">{{ resultLabel(detail) }}</div>
+        <div class="break-all">{{ detail.protocol === 'codex' ? 'ModelTrace' : t('modeltrace.protocolText') }} / {{ detail.model }} → {{ detail.expected_model }}</div>
+        <div v-if="detail.recheck" class="text-amber-300" :title="t('modeltrace.recheckHint')">
+          {{ t('modeltrace.recheck') }} · {{ resultLabel(detail) }}
+          <span v-if="detail.confirmed_match != null"> · {{ t('modeltrace.confirmed') }}: {{ t(detail.confirmed_match ? 'modeltrace.matched' : 'modeltrace.mismatched') }}</span>
+        </div>
+        <div v-else :class="detail.verdict === 'matched' ? 'text-green-300' : detail.status === 'pending' ? 'text-gray-300' : 'text-red-300'">{{ resultLabel(detail) }}</div>
         <div v-if="detail.actual_reply != null" class="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><span class="text-gray-400">{{ t('modeltrace.actualReply') }}: </span>{{ detail.actual_reply.trim() ? detail.actual_reply : t('modeltrace.emptyReply') }}</div>
         <div v-if="summary.enabled && streakLabel(detail)" class="text-green-300">{{ streakLabel(detail) }}</div>
         <div v-if="detail.upstream_model && detail.upstream_model !== detail.model" class="text-gray-400">{{ t('modeltrace.actual') }}: {{ detail.upstream_model }}</div>
@@ -92,6 +97,6 @@ function timestamp(value: string): string { return value && !value.startsWith('0
     </div>
     </Teleport>
     <ModelTraceHistory :show="historyOpen" :account-id="accountId"
-      :text-models="summary.details.filter(d => d.protocol === 'text').map(d => d.model)" @close="closeHistory" />
+      :targets="summary.test_targets" :initial-method="summary.details[0]?.protocol === 'codex' ? 'codex' : 'text'" @close="closeHistory" />
   </span>
 </template>

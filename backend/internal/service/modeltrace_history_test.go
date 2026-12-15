@@ -48,8 +48,8 @@ func TestModelTraceStreakSummaryVisibility(t *testing.T) {
 	now := time.Now().Add(-49 * time.Hour)
 	cfg := DefaultModelTraceSettings()
 	cfg.Enabled, cfg.AccountMode = true, "all"
-	cfg.Targets = []ModelTraceTarget{{Protocol: "bps", Model: "requested", Expected: "expected"}}
-	r := ModelTraceResult{AccountID: 42, Protocol: "bps", Model: "requested", Status: "success", Prediction: "expected", Probability: .99, MatchedSince: &now, StreakExpected: "expected"}
+	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "requested", Expected: "expected"}}
+	r := ModelTraceResult{AccountID: 42, Protocol: "codex", Model: "requested", Status: "success", Prediction: "expected", Probability: .99, MatchedSince: &now, StreakExpected: "expected"}
 	summary := modelTraceSummary(cfg, []ModelTraceResult{r}, true)
 	require.Equal(t, &now, summary.Details[0].MatchedSince)
 	require.Equal(t, 1, summary.Matched)

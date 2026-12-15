@@ -90,7 +90,8 @@ func (r *modelTraceRepository) UpdateSettings(ctx context.Context, cfg service.M
 		return err
 	}
 	for _, change := range changes {
-		if _, err = tx.ExecContext(ctx, `UPDATE modeltrace_streaks SET active=$4,expected_model=$5,generation=generation+1,matched_since=NULL
+		if _, err = tx.ExecContext(ctx, `UPDATE modeltrace_streaks SET active=$4,expected_model=$5,generation=generation+1,matched_since=NULL,
+ confirmed_match=NULL,pending_match=NULL,pending_at=NULL
  WHERE account_id=$1 AND protocol=$2 AND model=$3`, change.id, change.protocol, change.model, change.active, change.expected); err != nil {
 			return err
 		}
@@ -101,22 +102,19 @@ func (r *modelTraceRepository) UpdateSettings(ctx context.Context, cfg service.M
 		}
 	} else {
 		for _, id := range eligibleIDs {
-			firstRound := false
-			for _, target := range cfg.Targets {
-				_, included := cfg.ActiveTarget(id, target.Protocol, target.Model)
-				_, existed := previous.ActiveTarget(id, target.Protocol, target.Model)
-				if included && !existed {
+			// 只给实际探测目标发生变化的账号排队，切换一个账号不应唤醒其他账号。
+			current := cfg.TargetsFor(id)
+			if len(current) == 0 {
+				continue
+			}
+			if _, active := cfg.ActiveTarget(id, current[0].Protocol, current[0].Model); !active {
+				continue
+			}
+			firstRound := len(current) != len(previous.TargetsFor(id))
+			for _, target := range current {
+				if _, existed := previous.ActiveTarget(id, target.Protocol, target.Model); !existed {
 					firstRound = true
 					break
-				}
-			}
-			// 删除目标也需要尽快完成按新配置的一轮；仅修改预期不触发。
-			if !firstRound && len(cfg.Targets) < len(previous.Targets) {
-				for _, target := range cfg.Targets {
-					if _, active := cfg.ActiveTarget(id, target.Protocol, target.Model); active {
-						firstRound = true
-						break
-					}
 				}
 			}
 			if firstRound {
@@ -149,8 +147,8 @@ func (r *modelTraceRepository) BeginProbe(ctx context.Context, id int64, target 
 		return nil, err
 	}
 	snapshot := &service.ModelTraceProbeSnapshot{Target: current}
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM modeltrace_streaks WHERE account_id=$1 AND protocol=$2 AND model=$3 AND active`,
-		id, current.Protocol, current.Model).Scan(&snapshot.Generation); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT generation,confirmed_match,pending_match,pending_at FROM modeltrace_streaks WHERE account_id=$1 AND protocol=$2 AND model=$3 AND active`,
+		id, current.Protocol, current.Model).Scan(&snapshot.Generation, &snapshot.ConfirmedMatch, &snapshot.PendingMatch, &snapshot.PendingAt); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {

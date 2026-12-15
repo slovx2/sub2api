@@ -14,7 +14,7 @@ import (
 // ActiveTarget 用实际预期值比较，显式填写请求模型与留空含义相同。
 func (s ModelTraceSettings) ActiveTarget(id int64, protocol, model string) (ModelTraceTarget, bool) {
 	if s.Enabled && s.includesID(id) {
-		for _, t := range s.Targets {
+		for _, t := range s.TargetsFor(id) {
 			if t.Protocol == protocol && t.Model == model {
 				return t, true
 			}
@@ -48,6 +48,9 @@ func ModelTraceVerdict(r ModelTraceResult, expected string) string {
 func modelTraceAutoSchedule(targets []ModelTraceTarget, round []ModelTraceResult) *bool {
 	byKey := map[string]ModelTraceResult{}
 	for _, r := range round {
+		if r.Recheck {
+			return nil
+		}
 		byKey[r.Protocol+"\x00"+r.Model] = r
 	}
 	matched := 0
@@ -81,7 +84,7 @@ func modelTraceCanOpen(a *Account, now time.Time) bool {
 // 无法判定（请求失败/样本不足）、低置信度和明确不匹配均等同于不匹配，中断连续匹配段；
 // 仅待探测（pending）不改动起点。
 func ModelTraceNextMatchedSince(previous *time.Time, r ModelTraceResult, expected string) *time.Time {
-	if r.Status == "pending" {
+	if r.Status == "pending" || r.Recheck {
 		return previous
 	}
 	if ModelTraceVerdict(r, expected) != "matched" {
@@ -95,8 +98,31 @@ func ModelTraceNextMatchedSince(previous *time.Time, r ModelTraceResult, expecte
 }
 
 type ModelTraceProbeSnapshot struct {
-	Target     ModelTraceTarget
-	Generation int64
+	Target         ModelTraceTarget
+	Generation     int64
+	ConfirmedMatch *bool
+	PendingMatch   *bool
+	PendingAt      *time.Time
+}
+
+const (
+	textProbeInterval   = 10 * time.Minute
+	textRecheckInterval = 2 * time.Minute
+)
+
+// 只在定时任务中确认。首次和反向结果先记录一次，复测恢复原状态则撤销待确认。
+func (r *ModelTraceResult) confirmText(snapshot ModelTraceProbeSnapshot) {
+	matched := ModelTraceVerdict(*r, modelTraceTextExpected) == "matched"
+	r.ConfirmedMatch = snapshot.ConfirmedMatch
+	if r.ConfirmedMatch != nil && *r.ConfirmedMatch == matched {
+		return
+	}
+	if snapshot.PendingMatch != nil && *snapshot.PendingMatch == matched && snapshot.PendingAt != nil &&
+		!r.StartedAt.Before(snapshot.PendingAt.Add(textRecheckInterval)) {
+		r.ConfirmedMatch = &matched
+		return
+	}
+	r.Recheck = true
 }
 
 type ModelTraceHistoryEntry struct {

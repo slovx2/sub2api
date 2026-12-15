@@ -28,12 +28,48 @@ func modelTraceHistoryFixture(t *testing.T) (*modelTraceRepository, service.Mode
 	})
 	cfg := service.DefaultModelTraceSettings()
 	cfg.Enabled, cfg.AccountMode = true, "all"
-	cfg.Targets = []service.ModelTraceTarget{{Protocol: "bps", Model: "request", Expected: "expected"}}
+	cfg.Targets = []service.ModelTraceTarget{{Protocol: "codex", Model: "request", Expected: "expected"}}
 	require.NoError(t, r.UpdateSettings(ctx, cfg, []int64{a.ID}))
 	ok, err := r.Claim(ctx, a.ID, "owner")
 	require.NoError(t, err)
 	require.True(t, ok)
 	return r, cfg, a.ID
+}
+
+func TestModelTraceAccountProtocolAndPendingPersistence(t *testing.T) {
+	r, cfg, id := modelTraceHistoryFixture(t)
+	ctx := context.Background()
+	cfg.Targets = cfg.TestTargets()
+	cfg.AccountProtocols = map[int64]string{id: "text"}
+	require.NoError(t, r.UpdateSettings(ctx, cfg, []int64{id}))
+	off, err := r.BeginProbe(ctx, id, cfg.Targets[0])
+	require.NoError(t, err)
+	require.Nil(t, off)
+	target := cfg.TargetsFor(id)[0]
+	snapshot, err := r.BeginProbe(ctx, id, target)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	yes := true
+	result := service.ModelTraceResult{AccountID: id, Protocol: "text", Model: target.Model, Status: "error", FinishedAt: now, Recheck: true, ConfirmedMatch: &yes}
+	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
+	require.NoError(t, r.Finish(ctx, id, "owner", 2*time.Minute))
+	r = &modelTraceRepository{db: integrationDB}
+	next, err := r.BeginProbe(ctx, id, target)
+	require.NoError(t, err)
+	require.True(t, *next.ConfirmedMatch)
+	require.False(t, *next.PendingMatch)
+	require.True(t, next.PendingAt.Equal(now))
+	state, err := r.States(ctx, []int64{id})
+	require.NoError(t, err)
+	require.WithinDuration(t, now.Add(2*time.Minute), state[id].NextRunAt, 2*time.Second)
+	cfg.AccountProtocols = nil
+	require.NoError(t, r.UpdateSettings(ctx, cfg, []int64{id}))
+	cfg.AccountProtocols = map[int64]string{id: "text"}
+	require.NoError(t, r.UpdateSettings(ctx, cfg, []int64{id}))
+	next, err = r.BeginProbe(ctx, id, target)
+	require.NoError(t, err)
+	require.Nil(t, next.ConfirmedMatch)
+	require.Nil(t, next.PendingMatch)
 }
 
 func TestModelTraceHistoryStreakPersistenceAndCleanup(t *testing.T) {
@@ -42,7 +78,7 @@ func TestModelTraceHistoryStreakPersistenceAndCleanup(t *testing.T) {
 	snapshot, err := r.BeginProbe(ctx, id, cfg.Targets[0])
 	require.NoError(t, err)
 	start := time.Now().UTC().Add(-49 * time.Hour).Truncate(time.Microsecond)
-	result := service.ModelTraceResult{AccountID: id, Protocol: "bps", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: start}
+	result := service.ModelTraceResult{AccountID: id, Protocol: "codex", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: start}
 	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 	result.Status = "error"
 	result.FinishedAt = time.Now().Add(-time.Hour)
@@ -96,7 +132,7 @@ func TestModelTraceHistoryConfigGenerationFencing(t *testing.T) {
 			ctx := context.Background()
 			snapshot, err := r.BeginProbe(ctx, id, cfg.Targets[0])
 			require.NoError(t, err)
-			result := service.ModelTraceResult{AccountID: id, Protocol: "bps", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: time.Now()}
+			result := service.ModelTraceResult{AccountID: id, Protocol: "codex", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: time.Now()}
 			require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 			updated := cfg
 			updated.Targets = append([]service.ModelTraceTarget{}, cfg.Targets...)
@@ -151,11 +187,11 @@ func TestModelTraceHistoryPaginationAndAtomicSave(t *testing.T) {
 	snapshot, err := r.BeginProbe(ctx, id, cfg.Targets[0])
 	require.NoError(t, err)
 	// 同一微秒的多条记录也必须稳定分页。
-	result := service.ModelTraceResult{AccountID: id, Protocol: "bps", Model: "request", Status: "success", Prediction: "expected", Probability: .95, FinishedAt: time.Now()}
+	result := service.ModelTraceResult{AccountID: id, Protocol: "codex", Model: "request", Status: "success", Prediction: "expected", Probability: .95, FinishedAt: time.Now()}
 	for i := 0; i < 53; i++ {
 		require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 	}
-	first, err := r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id, Protocol: "bps", Model: "request"})
+	first, err := r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id, Protocol: "codex", Model: "request"})
 	require.NoError(t, err)
 	require.Len(t, first.Items, 50)
 	require.NotEmpty(t, first.NextCursor)
@@ -165,7 +201,7 @@ func TestModelTraceHistoryPaginationAndAtomicSave(t *testing.T) {
 	require.Len(t, second.Items, 3)
 	require.Empty(t, second.NextCursor)
 	require.Greater(t, last.ID, second.Items[0].ID)
-	filtered, err := r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id, Protocol: "codex"})
+	filtered, err := r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id, Protocol: "text"})
 	require.NoError(t, err)
 	require.Empty(t, filtered.Items)
 	filtered, err = r.History(ctx, service.ModelTraceHistoryQuery{AccountID: id, Model: "nonexistent"})
@@ -177,7 +213,7 @@ func TestModelTraceHistoryPaginationAndAtomicSave(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(ctx, "ALTER TABLE modeltrace_history DROP CONSTRAINT modeltrace_test_reject")
 	})
-	cfg.Targets = append(cfg.Targets, service.ModelTraceTarget{Protocol: "bps", Model: "reject", Expected: "expected"})
+	cfg.Targets = append(cfg.Targets, service.ModelTraceTarget{Protocol: "codex", Model: "reject", Expected: "expected"})
 	require.NoError(t, r.UpdateSettings(ctx, cfg, []int64{id}))
 	rejected, err := r.BeginProbe(ctx, id, cfg.Targets[1])
 	require.NoError(t, err)
@@ -196,7 +232,7 @@ func TestModelTraceConfigAtomicReset(t *testing.T) {
 	ctx := context.Background()
 	snapshot, err := r.BeginProbe(ctx, id, cfg.Targets[0])
 	require.NoError(t, err)
-	result := service.ModelTraceResult{AccountID: id, Protocol: "bps", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: time.Now()}
+	result := service.ModelTraceResult{AccountID: id, Protocol: "codex", Model: "request", Status: "success", Prediction: "expected", Probability: .99, FinishedAt: time.Now()}
 	require.NoError(t, r.Save(ctx, result, "owner", *snapshot))
 	var accountBefore, configBefore string
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT row_to_json(a)::text FROM accounts a WHERE id=$1", id).Scan(&accountBefore))

@@ -15,10 +15,9 @@ const search = ref('')
 const autoSearch = ref('')
 const busy = ref(false)
 const loadError = ref(false)
-const protocols: ProbeProtocol[] = ['codex', 'bps', 'text']
+const protocols: ProbeProtocol[] = ['text', 'codex']
 function protocolLabel(protocol: ProbeProtocol): string {
-  if (protocol === 'codex') return 'Codex'
-  if (protocol === 'bps') return 'BPS'
+  if (protocol === 'codex') return 'ModelTrace'
   return t('modeltrace.protocolText')
 }
 // 编辑、删除相邻行不改变当前行的身份，也不将界面标识发送给后端。
@@ -30,11 +29,8 @@ function targetKey(target: ModelTraceTarget): number {
   return key
 }
 const dirty = computed(() => JSON.stringify(config.value) !== saved.value)
-const eligible = computed(() => accounts.value.filter(a =>
-  a.type !== 'apikey' || config.value?.targets.every(target => target.protocol === 'text')
-))
-const filtered = computed(() => eligible.value.filter(a => a.name.toLowerCase().includes(search.value.toLowerCase())))
-const autoFiltered = computed(() => eligible.value.filter(a => a.name.toLowerCase().includes(autoSearch.value.toLowerCase())))
+const filtered = computed(() => accounts.value.filter(a => a.name.toLowerCase().includes(search.value.toLowerCase())))
+const autoFiltered = computed(() => accounts.value.filter(a => a.name.toLowerCase().includes(autoSearch.value.toLowerCase())))
 // 自动调度可以预先勾选；只有同时纳入探测的账号才会生效。
 function probed(id: number): boolean {
   return !!config.value && (config.value.account_mode === 'all' || config.value.account_ids.includes(id))
@@ -49,18 +45,18 @@ async function load() {
     saved.value = JSON.stringify(result.config)
   } catch { loadError.value = true }
 }
-function toggleProtocol(protocol: ProbeProtocol, enabled: boolean) {
+function chooseMethod(id: number, method: string) {
   if (!config.value) return
-  if (enabled) config.value.targets.push({ protocol, model: protocol === 'text' ? 'gpt-6.3-astra' : '', expected_model: '' })
-  else config.value.targets = config.value.targets.filter(target => target.protocol !== protocol)
+  if (method === 'text' || method === 'codex') config.value.account_protocols[id] = method
+  else delete config.value.account_protocols[id]
 }
-function selectAll() { if (config.value) config.value.account_ids = eligible.value.map(a => a.id) }
-function selectAllAuto() { if (config.value) config.value.auto_schedule_account_ids = eligible.value.map(a => a.id) }
+function selectAll() { if (config.value) config.value.account_ids = accounts.value.map(a => a.id) }
+function selectAllAuto() { if (config.value) config.value.auto_schedule_account_ids = accounts.value.map(a => a.id) }
 async function save() {
   if (!config.value) return
   busy.value = true
   try {
-    const ids = new Set(eligible.value.map(a => a.id))
+    const ids = new Set(accounts.value.map(a => a.id))
     config.value = await saveModelTraceSettings({ ...config.value, account_ids: config.value.account_ids.filter(id => ids.has(id)) })
     saved.value = JSON.stringify(config.value)
     app.showSuccess(t('modeltrace.saved'))
@@ -88,17 +84,30 @@ onMounted(load)
         <label class="flex items-center gap-2"><input v-model="config.account_mode" type="radio" value="all">{{ t('modeltrace.all') }}</label>
         <label class="flex items-center gap-2"><input v-model="config.account_mode" type="radio" value="selected">{{ t('modeltrace.selected') }}</label>
       </div>
-      <div v-if="config.account_mode === 'selected'" class="space-y-2">
+      <div class="space-y-2">
         <div class="flex flex-wrap items-center gap-2">
-          <input v-model="search" class="input max-w-xs" :placeholder="t('modeltrace.search')" :aria-label="t('modeltrace.search')">
-          <button type="button" class="btn btn-secondary text-xs" @click="selectAll">{{ t('modeltrace.selectAll') }}</button>
-          <button type="button" class="btn btn-secondary text-xs" @click="config.account_ids = []">{{ t('modeltrace.clear') }}</button>
-        </div>
-        <div class="grid max-h-48 gap-2 overflow-auto rounded-lg border border-gray-200 p-3 text-sm dark:border-gray-700 sm:grid-cols-2 lg:grid-cols-3">
-          <label v-for="account in filtered" :key="account.id" class="flex items-center gap-2">
-            <input v-model="config.account_ids" type="checkbox" :value="account.id">{{ account.name }} <span class="text-xs text-gray-400">#{{ account.id }}</span>
+          <label class="flex items-center gap-2 whitespace-nowrap text-sm">{{ t('modeltrace.defaultMethod') }}
+            <select v-model="config.default_protocol" class="input w-auto">
+              <option v-for="method in protocols" :key="method" :value="method">{{ protocolLabel(method) }}</option>
+            </select>
           </label>
-          <span v-if="!eligible.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
+          <input v-model="search" class="input max-w-xs" :placeholder="t('modeltrace.search')" :aria-label="t('modeltrace.search')">
+          <button v-if="config.account_mode === 'selected'" type="button" class="btn btn-secondary text-xs" @click="selectAll">{{ t('modeltrace.selectAll') }}</button>
+          <button v-if="config.account_mode === 'selected'" type="button" class="btn btn-secondary text-xs" @click="config.account_ids = []">{{ t('modeltrace.clear') }}</button>
+        </div>
+        <div class="grid max-h-64 gap-x-5 gap-y-2 overflow-auto rounded-lg border border-gray-200 p-3 text-sm dark:border-gray-700 lg:grid-cols-2">
+          <div v-for="account in filtered" :key="account.id" class="flex items-center justify-between gap-2">
+            <label class="flex min-w-0 items-center gap-2">
+              <input v-if="config.account_mode === 'selected'" v-model="config.account_ids" type="checkbox" :value="account.id">
+              <span class="truncate">{{ account.name }}</span><span class="text-xs text-gray-400">#{{ account.id }}</span>
+            </label>
+            <select :value="config.account_protocols[account.id] || ''" class="input w-auto text-xs" :disabled="!probed(account.id)"
+              :aria-label="account.name + ' · ' + t('modeltrace.method')" @change="chooseMethod(account.id, ($event.target as HTMLSelectElement).value)">
+              <option value="">{{ t('modeltrace.inherit') }} · {{ protocolLabel(config.default_protocol) }}</option>
+              <option v-for="method in protocols" :key="method" :value="method">{{ protocolLabel(method) }}</option>
+            </select>
+          </div>
+          <span v-if="!accounts.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
         </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-2">
@@ -107,14 +116,14 @@ onMounted(load)
       </div>
       <fieldset v-for="protocol in protocols" :key="protocol" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
         <legend class="px-1 text-sm font-medium">{{ protocolLabel(protocol) }}</legend>
-        <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="config.targets.some(t => t.protocol === protocol)" @change="toggleProtocol(protocol, ($event.target as HTMLInputElement).checked)">{{ t('modeltrace.enabledProtocol', { protocol }) }}</label>
+        <span v-if="protocol === 'text'" class="text-xs text-gray-500" :title="t('modeltrace.recheckHint')">{{ t('modeltrace.textInterval') }}</span>
         <template v-for="(target, index) in config.targets" :key="targetKey(target)">
           <div v-if="target.protocol === protocol" class="space-y-1">
             <div class="flex flex-wrap items-end gap-2">
               <label class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.request') }}</span><input v-model="target.model" class="input mt-1" maxlength="256" :placeholder="t('modeltrace.request')"></label>
               <span v-if="protocol === 'text'" class="pb-2 text-sm" :title="t('modeltrace.textRule')">叮咚鸡 → 大狗叫</span>
               <label v-else class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.expected') }}</span><input v-model="target.expected_model" class="input mt-1" maxlength="256" :placeholder="target.model || t('modeltrace.expected')"></label>
-              <button type="button" class="btn btn-secondary" @click="config.targets.splice(index, 1)">{{ t('modeltrace.remove') }}</button>
+              <button v-if="config.targets.filter(t => t.protocol === protocol).length > 1" type="button" class="btn btn-secondary" @click="config.targets.splice(index, 1)">{{ t('modeltrace.remove') }}</button>
             </div>
             <p v-if="protocol !== 'text' && (target.expected_model.trim() || target.model.trim()) && !candidates.includes(target.expected_model.trim() || target.model.trim())" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.unknownModel') }}</p>
           </div>
@@ -135,7 +144,7 @@ onMounted(load)
             <input v-model="config.auto_schedule_account_ids" type="checkbox" :value="account.id">{{ account.name }} <span class="text-xs text-gray-400">#{{ account.id }}</span>
             <span v-if="config.auto_schedule_account_ids.includes(account.id) && !probed(account.id)" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.notProbed') }}</span>
           </label>
-          <span v-if="!eligible.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
+          <span v-if="!accounts.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
         </div>
       </fieldset>
       <div class="flex flex-wrap items-center gap-3">

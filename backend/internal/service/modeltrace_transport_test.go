@@ -84,7 +84,7 @@ func TestModelTraceCredentialReadOnly(t *testing.T) {
 	}
 }
 func TestModelTraceRequestStateIsolation(t *testing.T) {
-	for _, protocol := range []string{"codex", "bps"} {
+	for _, protocol := range []string{"codex", "text"} {
 		for _, status := range []int{200, 401, 403, 429, 500} {
 			t.Run(protocol+http.StatusText(status), func(t *testing.T) {
 				account := probeTestAccount()
@@ -102,11 +102,7 @@ func TestModelTraceRequestStateIsolation(t *testing.T) {
 				rawAfter, _ := json.Marshal(account)
 				require.JSONEq(t, string(rawBefore), string(rawAfter))
 				require.Equal(t, "Bearer access", upstream.request.Header.Get("Authorization"))
-				if protocol == "bps" {
-					require.Equal(t, "bps.openai.com", upstream.request.URL.Host)
-				} else {
-					require.Equal(t, "chatgpt.com", upstream.request.URL.Host)
-				}
+				require.Equal(t, "chatgpt.com", upstream.request.URL.Host)
 			})
 		}
 	}
@@ -119,7 +115,7 @@ func TestModelTraceStreamFailure(t *testing.T) {
 }
 
 func TestModelTraceTransportFailuresAndProxy(t *testing.T) {
-	for _, protocol := range []string{"codex", "bps"} {
+	for _, protocol := range []string{"codex", "text"} {
 		for _, failure := range []string{"network", "timeout", "interrupted"} {
 			t.Run(protocol+failure, func(t *testing.T) {
 				account := probeTestAccount()
@@ -143,23 +139,12 @@ func TestModelTraceTransportFailuresAndProxy(t *testing.T) {
 	}
 }
 
-func TestModelTraceExplicitBPSDoesNotToggleAccount(t *testing.T) {
-	account := probeTestAccount()
-	account.Extra["openai_excel_bps"] = false
-	account.Credentials["model_mapping"] = map[string]any{"alias": "gpt-6-astra"}
-	before, _ := json.Marshal(account)
-	upstream := &probeHTTP{status: 403}
+func TestModelTraceRejectsRemovedProtocol(t *testing.T) {
+	upstream := &probeHTTP{}
 	transport := NewOpenAIProbeTransport(upstream, nil, nil)
-	reply, err := transport.Call(context.Background(), account, "bps", "alias", "数字挑战")
+	_, err := transport.Call(context.Background(), probeTestAccount(), "bps", "alias", "数字挑战")
 	require.Error(t, err)
-	require.Equal(t, "gpt-6-astra", reply.UpstreamModel)
-	raw, err := io.ReadAll(upstream.request.Body)
-	require.NoError(t, err)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(raw, &body))
-	require.Equal(t, "gpt-6-astra", body["model"])
-	after, _ := json.Marshal(account)
-	require.JSONEq(t, string(before), string(after))
+	require.Nil(t, upstream.request)
 }
 
 func TestModelTraceCodexAntiProxyHeadersAndFingerprint(t *testing.T) {
@@ -284,7 +269,7 @@ data: {"type":"response.completed"}
 
 `}
 	transport := NewOpenAIProbeTransport(upstream, nil, &OpenAIGatewayService{})
-	for _, p := range []string{"codex", "bps", "image"} {
+	for _, p := range []string{"bps", "image"} {
 		_, err := transport.Call(context.Background(), a, p, "gpt-6", "")
 		require.Error(t, err)
 		require.Nil(t, upstream.request)

@@ -13,7 +13,7 @@ import (
 )
 
 func isValidModelTraceProtocol(protocol string) bool {
-	return protocol == "codex" || protocol == "bps" || protocol == "text"
+	return protocol == "codex" || protocol == "text"
 }
 
 const modelTraceTextPrompt = "叮咚鸡"
@@ -42,6 +42,8 @@ type ModelTraceSettings struct {
 	Enabled                bool               `json:"enabled"`
 	AccountMode            string             `json:"account_mode"`
 	AccountIDs             []int64            `json:"account_ids"`
+	DefaultProtocol        string             `json:"default_protocol"`
+	AccountProtocols       map[int64]string   `json:"account_protocols"`
 	AutoScheduleAccountIDs []int64            `json:"auto_schedule_account_ids"`
 	Targets                []ModelTraceTarget `json:"targets"`
 	IntervalMinutes        int                `json:"interval_minutes"`
@@ -49,7 +51,7 @@ type ModelTraceSettings struct {
 }
 
 func DefaultModelTraceSettings() ModelTraceSettings {
-	return ModelTraceSettings{AccountMode: "selected", AccountIDs: []int64{}, AutoScheduleAccountIDs: []int64{}, Targets: []ModelTraceTarget{}, IntervalMinutes: 30, Concurrency: 5}
+	return ModelTraceSettings{AccountMode: "selected", AccountIDs: []int64{}, AccountProtocols: map[int64]string{}, AutoScheduleAccountIDs: []int64{}, Targets: []ModelTraceTarget{}, IntervalMinutes: 30, Concurrency: 5}
 }
 func (s *ModelTraceSettings) Validate() error {
 	if s.AccountIDs == nil {
@@ -86,7 +88,7 @@ func (s *ModelTraceSettings) Validate() error {
 			t.Expected = ""
 		}
 		if !isValidModelTraceProtocol(t.Protocol) {
-			return fmt.Errorf("协议只能为 codex、bps 或 text")
+			return fmt.Errorf("探测方式只能为 ModelTrace 或文字探测")
 		}
 		if t.Model == "" || len(t.Model) > 256 || len(t.Expected) > 256 {
 			return fmt.Errorf("模型名不能为空且不能超过 256 字节")
@@ -95,6 +97,23 @@ func (s *ModelTraceSettings) Validate() error {
 			return fmt.Errorf("协议和模型组合不能重复")
 		}
 		seen[t.key()] = true
+	}
+	if s.DefaultProtocol == "" && len(s.Targets) > 0 {
+		s.DefaultProtocol = s.Targets[0].Protocol
+	}
+	if s.AccountProtocols == nil {
+		s.AccountProtocols = map[int64]string{}
+	}
+	valid := func(protocol string) bool {
+		return isValidModelTraceProtocol(protocol) && slices.ContainsFunc(s.Targets, func(t ModelTraceTarget) bool { return t.Protocol == protocol })
+	}
+	if (s.DefaultProtocol != "" || s.Enabled) && !valid(s.DefaultProtocol) {
+		return fmt.Errorf("请为默认探测方式配置模型")
+	}
+	for id, protocol := range s.AccountProtocols {
+		if id <= 0 || !valid(protocol) {
+			return fmt.Errorf("账号 %d 的探测方式或模型无效", id)
+		}
 	}
 	// 自动调度列表不要求账号仍可探测：已删除账号的残留 ID 在界面不可见，运行时读取账号后再判断。
 	for _, list := range [][]int64{s.AccountIDs, s.AutoScheduleAccountIDs} {
@@ -112,15 +131,35 @@ func ModelTraceEligible(a *Account) bool {
 	return a != nil && (a.IsOpenAIOAuth() || a.IsOpenAIApiKey()) && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !a.IsOpenAIPersonalAccessToken()
 }
 
-// API Key 只支持文字探测，绝不能将其凭证发往 OAuth 专用端点。
-func (s ModelTraceSettings) supportsAPIKey() bool {
-	return len(s.Targets) > 0 && !slices.ContainsFunc(s.Targets, func(t ModelTraceTarget) bool { return t.Protocol != "text" })
+// 补齐手动测试和设置页的备选方式，不改变已保存的定时任务。
+func (s ModelTraceSettings) TestTargets() []ModelTraceTarget {
+	targets := slices.Clone(s.Targets)
+	for _, preset := range []ModelTraceTarget{{Protocol: "text", Model: "gpt-6.3-astra"}, {Protocol: "codex", Model: "gpt-6.3-astra", Expected: "gpt-6-astra"}} {
+		if !slices.ContainsFunc(targets, func(t ModelTraceTarget) bool { return t.Protocol == preset.Protocol }) {
+			targets = append(targets, preset)
+		}
+	}
+	return targets
+}
+
+func (s ModelTraceSettings) TargetsFor(id int64) []ModelTraceTarget {
+	protocol := s.AccountProtocols[id]
+	if protocol == "" {
+		protocol = s.DefaultProtocol
+	}
+	if protocol == "" && len(s.Targets) > 0 {
+		protocol = s.Targets[0].Protocol
+	}
+	var targets []ModelTraceTarget
+	for _, target := range s.Targets {
+		if target.Protocol == protocol {
+			targets = append(targets, target)
+		}
+	}
+	return targets
 }
 func (s ModelTraceSettings) Includes(a *Account) bool {
-	if !ModelTraceEligible(a) || (a.IsOpenAIApiKey() && !s.supportsAPIKey()) {
-		return false
-	}
-	return s.includesID(a.ID)
+	return ModelTraceEligible(a) && s.includesID(a.ID)
 }
 func (s ModelTraceSettings) includesID(accountID int64) bool {
 	if s.AccountMode == "all" {
@@ -183,10 +222,12 @@ type ModelTraceResult struct {
 	Samples        []ModelTraceSample     `json:"samples,omitempty"`
 	Error          string                 `json:"error,omitempty"`
 	// 手动测试返回完整回复，定时探测只存错答；空串表示空回复，nil 表示无可展示的回复。
-	ActualReply *string   `json:"actual_reply,omitempty"`
-	BankVersion string    `json:"bank_version"`
-	StartedAt   time.Time `json:"started_at"`
-	FinishedAt  time.Time `json:"finished_at"`
+	ActualReply    *string   `json:"actual_reply,omitempty"`
+	ConfirmedMatch *bool     `json:"confirmed_match,omitempty"`
+	Recheck        bool      `json:"recheck,omitempty"`
+	BankVersion    string    `json:"bank_version"`
+	StartedAt      time.Time `json:"started_at"`
+	FinishedAt     time.Time `json:"finished_at"`
 }
 type ModelTraceDetail struct {
 	ModelTraceResult
@@ -201,6 +242,7 @@ type ModelTraceSummary struct {
 	Matched      int                `json:"matched"`
 	Mismatched   int                `json:"mismatched"`
 	Details      []ModelTraceDetail `json:"details"`
+	TestTargets  []ModelTraceTarget `json:"test_targets"`
 }
 
 func modelTraceSummary(cfg ModelTraceSettings, results []ModelTraceResult, running bool) *ModelTraceSummary {
@@ -222,12 +264,22 @@ func modelTraceSummary(cfg ModelTraceSettings, results []ModelTraceResult, runni
 		}
 		d := ModelTraceDetail{ModelTraceResult: r, Expected: t.ExpectedModel(), Verdict: "unknown"}
 		d.Verdict = ModelTraceVerdict(r, d.Expected)
+		if r.Recheck {
+			d.Verdict = "pending"
+			if r.ConfirmedMatch != nil {
+				if *r.ConfirmedMatch {
+					d.Verdict = "matched"
+				} else {
+					d.Verdict = "mismatched"
+				}
+			}
+		}
 		if d.Verdict == "matched" {
 			summary.Matched++
 			if cfg.Enabled && cfg.includesID(r.AccountID) && r.StreakExpected == d.Expected {
 				d.MatchedSince = r.MatchedSince
 			}
-		} else if d.Status != "pending" {
+		} else if d.Status != "pending" && d.Verdict != "pending" {
 			// 无法判定（请求失败/样本不足）与低置信度无法确定均等同于不匹配计入摘要。
 			summary.Mismatched++
 		}

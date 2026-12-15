@@ -42,8 +42,8 @@ func modelTraceFailed(protocol, model string) ModelTraceResult {
 }
 
 func TestModelTraceAutoScheduleDecision(t *testing.T) {
-	targets := []ModelTraceTarget{{Protocol: "codex", Model: "a"}, {Protocol: "bps", Model: "b", Expected: "c"}}
-	matchA, matchB := modelTraceScored("codex", "a", "a", .99), modelTraceScored("bps", "b", "c", .61)
+	targets := []ModelTraceTarget{{Protocol: "codex", Model: "a"}, {Protocol: "codex", Model: "b", Expected: "c"}}
+	matchA, matchB := modelTraceScored("codex", "a", "a", .99), modelTraceScored("codex", "b", "c", .61)
 	on, off := true, false
 	for _, tc := range []struct {
 		name    string
@@ -52,18 +52,18 @@ func TestModelTraceAutoScheduleDecision(t *testing.T) {
 		want    *bool
 	}{
 		{"全部匹配", targets, []ModelTraceResult{matchA, matchB}, &on},
-		{"明确不匹配", targets, []ModelTraceResult{matchA, modelTraceScored("bps", "b", "other", .99)}, &off},
-		{"低置信度", targets, []ModelTraceResult{matchA, modelTraceScored("bps", "b", "c", .6)}, &off},
-		{"仅失败", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceFailed("bps", "b")}, &off},
-		{"匹配与失败", targets, []ModelTraceResult{matchA, modelTraceFailed("bps", "b")}, &off},
-		{"失败与不匹配", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceScored("bps", "b", "other", .99)}, &off},
+		{"明确不匹配", targets, []ModelTraceResult{matchA, modelTraceScored("codex", "b", "other", .99)}, &off},
+		{"低置信度", targets, []ModelTraceResult{matchA, modelTraceScored("codex", "b", "c", .6)}, &off},
+		{"仅失败", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceFailed("codex", "b")}, &off},
+		{"匹配与失败", targets, []ModelTraceResult{matchA, modelTraceFailed("codex", "b")}, &off},
+		{"失败与不匹配", targets, []ModelTraceResult{modelTraceFailed("codex", "a"), modelTraceScored("codex", "b", "other", .99)}, &off},
 		{"缺少目标结果", targets, []ModelTraceResult{matchA}, nil},
 		{"空轮次", targets, nil, nil},
 		{"没有目标", nil, []ModelTraceResult{matchA}, nil},
 		// 轮次中途修改预期：按当前预期重新比较，而不是探测开始时的预期。
 		{"按当前预期判定", []ModelTraceTarget{{Protocol: "codex", Model: "a", Expected: "z"}}, []ModelTraceResult{matchA}, &off},
 		// 轮次中途删除目标：已不在配置内的结果不参与判定。
-		{"忽略已删除目标", targets[:1], []ModelTraceResult{matchA, modelTraceScored("bps", "b", "other", .99)}, &on},
+		{"忽略已删除目标", targets[:1], []ModelTraceResult{matchA, modelTraceScored("codex", "b", "other", .99)}, &on},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, modelTraceAutoSchedule(tc.targets, tc.round))
@@ -129,7 +129,7 @@ func TestModelTraceApplyAutoSchedule(t *testing.T) {
 			expired := time.Now().Add(-time.Minute)
 			a.AutoPauseOnExpired, a.ExpiresAt = true, &expired
 		}, matched, false, nil},
-		{"不可探测账号不写入", func(a *Account, _ *ModelTraceSettings) { a.Type = AccountTypeAPIKey }, mismatched, true, nil},
+		{"不可探测账号不写入", func(a *Account, _ *ModelTraceSettings) { a.Type = AccountTypeSetupToken }, mismatched, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := *probeTestAccount()
@@ -316,12 +316,12 @@ func TestModelTraceManualTextDoesNotScheduleOrPersist(t *testing.T) {
 		require.Equal(t, "叮咚鸡", prompt)
 		return ProbeReply{Text: reply, Status: 200}, nil
 	})
-	_, err := svc.TestText(ctx, a.ID, "unconfigured")
+	_, err := svc.Test(ctx, a.ID, "text", "unconfigured")
 	require.Error(t, err)
 	require.Zero(t, calls)
 	for i, text := range []string{"大狗叫！汪汪", "小猫叫", ""} {
 		reply = text
-		result, err := svc.TestText(ctx, a.ID, cfg.Targets[0].Model)
+		result, err := svc.Test(ctx, a.ID, "text", cfg.Targets[0].Model)
 		require.NoError(t, err)
 		require.Equal(t, &text, result.ActualReply)
 		require.Equal(t, i == 0, result.Verdict == "matched")
@@ -329,6 +329,104 @@ func TestModelTraceManualTextDoesNotScheduleOrPersist(t *testing.T) {
 	}
 	require.Empty(t, svc.accounts.(*modelTraceMultiAccounts).schedules)
 	require.Empty(t, svc.wake)
+}
+
+func TestModelTracePerAccountAndManualOverride(t *testing.T) {
+	ctx := context.Background()
+	a := *probeTestAccount()
+	a.Type = AccountTypeAPIKey
+	b := a
+	b.ID++
+	svc, repo, cfg := modelTraceReviewService(t, a, b)
+	cfg.Targets = ModelTraceSettings{}.TestTargets()
+	cfg.DefaultProtocol = "text"
+	cfg.AccountProtocols = map[int64]string{b.ID: "codex"}
+	cfg.AutoScheduleAccountIDs = []int64{a.ID, b.ID}
+	require.NoError(t, svc.settings.SaveModelTraceSettings(ctx, cfg))
+	replies := modelTraceConfidentReplies(t)
+	count := 0
+	svc.caller = modelTraceCallerFunc(func(_ context.Context, account *Account, protocol, model, prompt string) (ProbeReply, error) {
+		require.Equal(t, "gpt-6.3-astra", model)
+		if protocol == "text" {
+			require.Equal(t, a.ID, account.ID)
+			require.Equal(t, "叮咚鸡", prompt)
+			return ProbeReply{Text: "大狗叫", Status: 200}, nil
+		}
+		require.Equal(t, "codex", protocol)
+		count++
+		return ProbeReply{Text: replies[(count-1)%3], Status: 200}, nil
+	})
+	_, active := cfg.ActiveTarget(a.ID, "codex", "gpt-6.3-astra")
+	require.False(t, active)
+	for _, account := range []Account{a, b} {
+		targets := cfg.TargetsFor(account.ID)
+		require.Len(t, targets, 1)
+		claimed, err := repo.Claim(ctx, account.ID, "owner")
+		require.NoError(t, err)
+		require.True(t, claimed)
+		round := svc.probeTargets(ctx, account.ID, cfg, "owner")
+		require.Len(t, round, 1)
+		require.Equal(t, targets[0].Protocol, round[0].Protocol)
+	}
+	require.Equal(t, 3, count)
+	svc.applyAutoSchedule(ctx, a.ID, []ModelTraceResult{modelTraceFailed("codex", "gpt-6.3-astra")})
+	test, err := svc.Test(ctx, a.ID, "codex", "gpt-6.3-astra")
+	require.NoError(t, err)
+	require.Equal(t, "gpt-6-astra", test.Expected)
+	require.NotEmpty(t, test.Prediction)
+	require.Equal(t, 6, count)
+	require.Len(t, repo.saved, 2)
+	require.Empty(t, svc.accounts.(*modelTraceMultiAccounts).schedules)
+	_, err = svc.Test(ctx, a.ID, "bps", "gpt-6.3-astra")
+	require.Error(t, err)
+}
+
+func TestModelTraceTextConfirmation(t *testing.T) {
+	yes, no := true, false
+	target := ModelTraceTarget{Protocol: "text", Model: "gpt-6.3-astra"}
+	now := time.Now()
+	for _, tc := range []struct {
+		name                 string
+		confirmed, pending   *bool
+		pass, early, recheck bool
+		want                 *bool
+	}{
+		{"首次通过", nil, nil, true, false, true, nil},
+		{"首次失败", nil, nil, false, false, true, nil},
+		{"尚未稳定时反转", nil, &yes, false, false, true, nil},
+		{"两次通过", nil, &yes, true, false, false, &yes},
+		{"通过后单次失败", &yes, nil, false, false, true, &yes},
+		{"过早重试不能确认", &yes, &no, false, true, true, &yes},
+		{"连续失败", &yes, &no, false, false, false, &no},
+		{"失败后单次通过", &no, nil, true, false, true, &no},
+		{"连续恢复", &no, &yes, true, false, false, &yes},
+		{"恢复后又失败", &no, &yes, false, false, false, &no},
+		{"偶发失败后恢复", &yes, &no, true, false, false, &yes},
+		{"稳定通过", &yes, nil, true, false, false, &yes},
+		{"稳定失败", &no, nil, false, false, false, &no},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := now.Add(-2 * time.Minute)
+			if tc.early {
+				at = now.Add(-time.Minute)
+			}
+			r := modelTraceFailed("text", target.Model)
+			if tc.pass {
+				r = modelTraceScored("text", target.Model, modelTraceTextExpected, 1)
+			}
+			r.StartedAt, r.FinishedAt = now, now.Add(time.Second)
+			r.confirmText(ModelTraceProbeSnapshot{ConfirmedMatch: tc.confirmed, PendingMatch: tc.pending, PendingAt: &at})
+			require.Equal(t, tc.recheck, r.Recheck)
+			require.Equal(t, tc.want, r.ConfirmedMatch)
+			decision := modelTraceAutoSchedule([]ModelTraceTarget{target}, []ModelTraceResult{r})
+			if tc.recheck {
+				require.Nil(t, decision)
+				require.Equal(t, &at, ModelTraceNextMatchedSince(&at, r, target.ExpectedModel()))
+			} else {
+				require.Equal(t, tc.want, decision)
+			}
+		})
+	}
 }
 
 func TestModelTraceTextMismatchPreviewAndHistory(t *testing.T) {

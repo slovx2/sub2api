@@ -35,6 +35,10 @@ func (h *AccountHandler) GetModelTraceSettings(c *gin.Context) {
 		}
 		cfg.AccountIDs = filtered
 	}
+	cfg.Targets = cfg.TestTargets()
+	if cfg.DefaultProtocol == "" {
+		cfg.DefaultProtocol = cfg.Targets[0].Protocol
+	}
 	response.Success(c, gin.H{"config": cfg, "accounts": accounts, "candidates": modeltrace.Models(), "bank_version": modeltrace.Version()})
 }
 func (h *AccountHandler) SaveModelTraceSettings(c *gin.Context) {
@@ -63,16 +67,17 @@ func (h *AccountHandler) RunModelTrace(c *gin.Context) {
 	response.Success(c, result)
 }
 
-func (h *AccountHandler) TestModelTraceText(c *gin.Context) {
+func (h *AccountHandler) TestModelTrace(c *gin.Context) {
 	var req struct {
 		AccountID int64  `json:"account_id" binding:"gt=0"`
+		Protocol  string `json:"protocol" binding:"required,oneof=text codex"`
 		Model     string `json:"model" binding:"required,max=256"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "账号 ID 或探测模型无效")
 		return
 	}
-	result, err := h.modeltrace.TestText(c.Request.Context(), req.AccountID, req.Model)
+	result, err := h.modeltrace.Test(c.Request.Context(), req.AccountID, req.Protocol, req.Model)
 	if err != nil {
 		response.BadRequest(c, err.Error())
 		return

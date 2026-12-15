@@ -134,7 +134,7 @@ func TestModelTraceAccountEligibility(t *testing.T) {
 	account.Type = AccountTypeAPIKey
 	require.True(t, ModelTraceEligible(account))
 	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "gpt-6"}}
-	require.False(t, cfg.Includes(account))
+	require.True(t, cfg.Includes(account))
 	cfg.Targets[0].Protocol = "text"
 	require.True(t, cfg.Includes(account))
 	cfg.Targets[0].Protocol = "image"
@@ -351,7 +351,7 @@ func TestModelTraceRunnerConcurrencyAndCancellation(t *testing.T) {
 	cfg := DefaultModelTraceSettings()
 	cfg.Enabled = true
 	cfg.AccountMode = "all"
-	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "gpt-6-astra"}, {Protocol: "bps", Model: "gpt-6-astra"}}
+	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "gpt-6-astra"}, {Protocol: "codex", Model: "gpt-5.5"}}
 	require.NoError(t, settings.SaveModelTraceSettings(context.Background(), cfg))
 	accounts := &modelTraceMultiAccounts{}
 	for i := 1; i <= 7; i++ {

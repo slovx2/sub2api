@@ -58,7 +58,7 @@ func TestModelTraceAccountSelectionIgnoresOperationalStatus(t *testing.T) {
 }
 
 func TestModelTraceCredentialFailureStopsCombination(t *testing.T) {
-	for _, scenario := range []string{"missing", "expired", "missing_bps_id"} {
+	for _, scenario := range []string{"missing", "expired"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := *probeTestAccount()
 			protocol := "codex"
@@ -67,9 +67,6 @@ func TestModelTraceCredentialFailureStopsCombination(t *testing.T) {
 				delete(a.Credentials, "access_token")
 			case "expired":
 				a.Credentials["expires_at"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
-			case "missing_bps_id":
-				delete(a.Credentials, "chatgpt_account_id")
-				protocol = "bps"
 			}
 			svc, _, cfg := modelTraceReviewService(t, a)
 			upstream := &probeHTTP{}
@@ -117,7 +114,7 @@ func TestModelTraceConfigurationChangeReschedulesAffectedAccounts(t *testing.T) 
 			}
 			switch change {
 			case "target":
-				cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "bps", Model: "new-model"})
+				cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "codex", Model: "new-model"})
 			case "scope":
 				cfg.AccountIDs = append(cfg.AccountIDs, b.ID)
 			case "expected":
@@ -154,7 +151,7 @@ func TestModelTraceConfigurationCancellationDoesNotDelay(t *testing.T) {
 		t.Fatal("仅修改预期却取消了探测")
 	case <-time.After(50 * time.Millisecond):
 	}
-	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "bps", Model: "new-model"})
+	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "codex", Model: "new-model"})
 	_, err = svc.SaveSettings(ctx, cfg)
 	require.NoError(t, err)
 	select {

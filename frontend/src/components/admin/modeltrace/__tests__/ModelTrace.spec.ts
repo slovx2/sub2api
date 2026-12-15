@@ -9,12 +9,12 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { ModelTraceSummary } from '@/api/admin/modeltrace'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), run: vi.fn(), test: vi.fn(), history: vi.fn(), success: vi.fn(), error: vi.fn() }))
-vi.mock('@/api/admin/modeltrace', () => ({ getModelTraceSettings: api.get, saveModelTraceSettings: api.save, runModelTrace: api.run, testModelTraceText: api.test, getModelTraceHistory: api.history }))
+vi.mock('@/api/admin/modeltrace', () => ({ getModelTraceSettings: api.get, saveModelTraceSettings: api.save, runModelTrace: api.run, testModelTrace: api.test, getModelTraceHistory: api.history }))
 vi.mock('@/stores', () => ({ useAppStore: () => ({ showSuccess: api.success, showError: api.error }) }))
 const i18n = () => createI18n({ legacy: false, locale: 'zh', messages: { zh: { modeltrace: Object.fromEntries(Object.entries(zh).map(([key, value]) => [key, (ctx: { named: (key: string) => unknown }) => value.replace(/\{(\w+)\}/g, (_, name: string) => String(ctx.named(name)))])) } } })
 const summary = (): ModelTraceSummary => ({ enabled: true, running: false, auto_schedule: false, matched: 1, mismatched: 0, details: [
   { protocol: 'codex', model: 'requested', expected_model: 'actual', prediction: 'actual', probability: 0.60001, status: 'success', verdict: 'matched', finished_at: '2026-10-01T01:00:00Z', bank_version: 'bank', matched_since: null },
-  { protocol: 'bps', model: 'requested', expected_model: 'actual', prediction: 'other', probability: 0.6, status: 'success', verdict: 'unknown', finished_at: '2026-10-01T01:00:00Z', bank_version: 'bank', matched_since: null },
+  { protocol: 'codex', model: 'requested2', expected_model: 'actual', prediction: 'other', probability: 0.6, status: 'success', verdict: 'unknown', finished_at: '2026-10-01T01:00:00Z', bank_version: 'bank', matched_since: null },
 ] })
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
 beforeEach(() => { vi.clearAllMocks(); api.history.mockResolvedValue({ items: [] }) })
@@ -169,7 +169,7 @@ describe('ModelTrace 历史', () => {
       .mockResolvedValueOnce({ verdict: 'mismatched', actual_reply: '咯咯哒' })
       .mockResolvedValueOnce({ error: 'HTTP 503' })
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const wrapper = mount(ModelTraceHistory, { props: { show: true, accountId: 42, textModels: ['gpt-6.3-astra'] }, attachTo: document.body, global: { plugins: [i18n()] } })
+    const wrapper = mount(ModelTraceHistory, { props: { show: true, accountId: 42, targets: [{protocol:'text',model:'gpt-6.3-astra',expected_model:''}] }, attachTo: document.body, global: { plugins: [i18n()] } })
     await flushPromises()
     const dialog = () => document.querySelector('[role="dialog"]')!
     const button = dialog().querySelector<HTMLButtonElement>('form button[type="button"]')!
@@ -180,14 +180,14 @@ describe('ModelTrace 历史', () => {
       expect(dialog().querySelector('[role="status"]')!.textContent).toContain(expected)
       expect(dialog().querySelectorAll('tbody tr')).toHaveLength(1)
     }
-    expect(api.test).toHaveBeenCalledWith(42, 'gpt-6.3-astra', expect.any(AbortSignal))
+    expect(api.test).toHaveBeenCalledWith(42, 'text', 'gpt-6.3-astra', expect.any(AbortSignal))
     expect(api.run).not.toHaveBeenCalled()
     expect(api.history).toHaveBeenCalledTimes(1)
     button.click()
     await flushPromises()
     expect(button.disabled).toBe(true)
     await wrapper.setProps({ show: false })
-    expect(api.test.mock.calls[3][2].aborted).toBe(true)
+    expect(api.test.mock.calls[3][3].aborted).toBe(true)
     await wrapper.setProps({ show: true, accountId: 43 })
     finish({ actual_reply: '前一个账号' })
     await flushPromises()
@@ -234,7 +234,7 @@ describe('ModelTrace 历史', () => {
 })
 describe('ModelTrace 设置', () => {
   it('删除首行保留后续输入框的 DOM 身份，编辑模型名不会替换输入框', async () => {
-    api.get.mockResolvedValue({ config: { enabled: true, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [
+    api.get.mockResolvedValue({ config: { enabled: true, default_protocol: 'codex', account_protocols: {}, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [
       { protocol: 'codex', model: 'first', expected_model: '' },
       { protocol: 'codex', model: 'second', expected_model: '' },
     ], interval_minutes: 30, concurrency: 5 }, accounts: [], candidates: [] })
@@ -251,7 +251,7 @@ describe('ModelTrace 设置', () => {
     wrapper.unmount()
   })
   it('保存全量选择和自填预期模型，脏配置禁止立即探测', async () => {
-    api.get.mockResolvedValue({ config: { enabled: true, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [{ protocol: 'codex', model: 'requested', expected_model: '' }], interval_minutes: 30, concurrency: 5 }, accounts: [{ id: 1, name: 'test' }], candidates: ['actual'], bank_version: 'bank' })
+    api.get.mockResolvedValue({ config: { enabled: true, default_protocol: 'codex', account_protocols: {}, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [{ protocol: 'codex', model: 'requested', expected_model: '' }], interval_minutes: 30, concurrency: 5 }, accounts: [{ id: 1, name: 'test' }], candidates: ['actual'], bank_version: 'bank' })
     api.save.mockImplementation(async value => JSON.parse(JSON.stringify(value)))
     api.run.mockResolvedValue({ accepted: 1, running: 0, unavailable: 0 })
     const wrapper = mount(ModelTraceSettings, { global: { plugins: [i18n()] } })
@@ -271,7 +271,7 @@ describe('ModelTrace 设置', () => {
     wrapper.unmount()
   })
   it('自动调度可勾选未纳入探测的账号并提示暂不生效，全部账号模式下同样可选', async () => {
-    api.get.mockResolvedValue({ config: { enabled: true, account_mode: 'selected', account_ids: [1], auto_schedule_account_ids: [], targets: [{ protocol: 'codex', model: 'requested', expected_model: '' }], interval_minutes: 30, concurrency: 5 }, accounts: [{ id: 1, name: 'probed' }, { id: 2, name: 'idle' }], candidates: ['requested'], bank_version: 'bank' })
+    api.get.mockResolvedValue({ config: { enabled: true, default_protocol: 'codex', account_protocols: {}, account_mode: 'selected', account_ids: [1], auto_schedule_account_ids: [], targets: [{ protocol: 'codex', model: 'requested', expected_model: '' }], interval_minutes: 30, concurrency: 5 }, accounts: [{ id: 1, name: 'probed' }, { id: 2, name: 'idle' }], candidates: ['requested'], bank_version: 'bank' })
     api.save.mockImplementation(async value => JSON.parse(JSON.stringify(value)))
     const wrapper = mount(ModelTraceSettings, { global: { plugins: [i18n()] } })
     await flushPromises()
@@ -297,7 +297,7 @@ describe('ModelTrace 设置', () => {
     api.get.mockResolvedValue({
       config: {
         enabled: true,
-        account_mode: 'selected',
+        default_protocol: 'codex', account_protocols: {}, account_mode: 'selected',
         account_ids: [8, 3, 7],
         auto_schedule_account_ids: [7, 3, 8],
         targets: [{ protocol: 'codex', model: 'gpt-6.1-sol', expected_model: 'gpt-6-astra' }],
@@ -319,25 +319,46 @@ describe('ModelTrace 设置', () => {
     expect(api.save).toHaveBeenCalledWith(expect.objectContaining({ account_ids: [3, 7] }))
     wrapper.unmount()
   })
-  it('启用文字探测时自动预填文本模型且不提示指纹库未收录警告', async () => {
+  it('桥接账号可单独选择指纹探测，其他账号继续使用默认文字方式', async () => {
+    const targets = [
+      { protocol: 'text', model: 'gpt-6.3-astra', expected_model: '' },
+      { protocol: 'codex', model: 'gpt-6.3-astra', expected_model: 'gpt-6-astra' },
+    ]
     api.get.mockResolvedValue({
-      config: { enabled: true, account_mode: 'all', account_ids: [], auto_schedule_account_ids: [], targets: [], interval_minutes: 60, concurrency: 5 },
-      accounts: [{ id: 1, name: 'test' }],
+      config: { enabled: true, default_protocol: 'text', account_protocols: {}, account_mode: 'selected', account_ids: [1, 2], auto_schedule_account_ids: [1], targets, interval_minutes: 30, concurrency: 5 },
+      accounts: [{ id: 1, name: 'a', type: 'apikey' }, { id: 2, name: 'b', type: 'apikey' }],
       candidates: ['gpt-6-astra'],
-      bank_version: 'bank',
     })
     api.save.mockImplementation(async value => JSON.parse(JSON.stringify(value)))
     const wrapper = mount(ModelTraceSettings, { global: { plugins: [i18n()] } })
     await flushPromises()
-    const textCheckbox = wrapper.findAll('fieldset').find(fs => fs.text().includes('文字探测'))!.get('input[type="checkbox"]')
-    await textCheckbox.setValue(true)
-    expect(wrapper.text()).not.toContain('预期模型尚未收录')
+    expect(wrapper.text()).not.toContain('BPS')
+    await wrapper.get('select[aria-label="a · 探测方式"]').setValue('codex')
     await wrapper.findAll('button').find(b => b.text() === '保存探测设置')!.trigger('click')
     await flushPromises()
     expect(api.save).toHaveBeenCalledWith(expect.objectContaining({
-      interval_minutes: 60,
-      targets: [{ protocol: 'text', model: 'gpt-6.3-astra', expected_model: '' }],
+      default_protocol: 'text', account_protocols: { 1: 'codex' }, account_ids: [1, 2], targets,
     }))
+    wrapper.unmount()
+  })
+  it('手动切换 ModelTrace 不改变定时设置，显示识别值和预期', async () => {
+    api.test.mockResolvedValueOnce({ status: 'success', verdict: 'matched', prediction: 'gpt-6-astra', probability: .97, expected_model: 'gpt-6-astra' })
+    const wrapper = mount(ModelTraceHistory, { props: { show: true, accountId: 42, targets: [
+      { protocol: 'text', model: 'gpt-6.3-astra', expected_model: '' },
+      { protocol: 'codex', model: 'gpt-6.3-astra', expected_model: 'gpt-6-astra' },
+    ] }, attachTo: document.body, global: { plugins: [i18n()] } })
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')!
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="探测方式"]')!
+    select.value = 'codex'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    dialog.querySelector<HTMLButtonElement>('form button[type="button"]')!.click()
+    await flushPromises()
+    expect(api.test).toHaveBeenCalledWith(42, 'codex', 'gpt-6.3-astra', expect.any(AbortSignal))
+    expect(dialog.textContent).toContain('gpt-6-astra · 97.0%')
+    expect(api.run).not.toHaveBeenCalled()
+    expect(api.save).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

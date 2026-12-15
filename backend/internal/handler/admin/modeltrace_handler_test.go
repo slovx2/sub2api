@@ -131,20 +131,20 @@ func TestModelTraceSettingsAndRunEndpoints(t *testing.T) {
 	cfg := service.DefaultModelTraceSettings()
 	cfg.Enabled = true
 	cfg.AccountMode = "all"
-	cfg.Targets = []service.ModelTraceTarget{{Protocol: "bps", Model: " custom-model ", Expected: " gpt-6-astra "}}
+	cfg.Targets = []service.ModelTraceTarget{{Protocol: "codex", Model: " custom-model ", Expected: " gpt-6-astra "}}
 	// 自动调度列表在全部账号模式下保留；已删除账号的残留 ID 不阻止保存。
 	cfg.AutoScheduleAccountIDs = []int64{1, 99}
 	raw, _ := json.Marshal(cfg)
 	rec = request(http.MethodPut, "/settings", string(raw))
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.Equal(t, "[1,99]", gjson.Get(rec.Body.String(), "data.auto_schedule_account_ids").Raw)
-	require.Equal(t, 1, repo.queued)
+	require.Equal(t, 2, repo.queued)
 	rec = request(http.MethodGet, "/settings", "")
 	require.Equal(t, "[1,99]", gjson.Get(rec.Body.String(), "data.config.auto_schedule_account_ids").Raw)
 	require.Equal(t, "custom-model", gjson.Get(rec.Body.String(), "data.config.targets.0.model").String())
 	require.Equal(t, "gpt-6-astra", gjson.Get(rec.Body.String(), "data.config.targets.0.expected_model").String())
 	require.Equal(t, 200, request(http.MethodPost, "/run", "").Code)
-	require.Equal(t, 2, repo.queued)
+	require.Equal(t, 4, repo.queued)
 	cfg.IntervalMinutes = 9
 	raw, _ = json.Marshal(cfg)
 	require.Equal(t, 400, request(http.MethodPut, "/settings", string(raw)).Code)
@@ -172,7 +172,7 @@ func TestModelTraceSettingsFiltersAndCleansDeletedAccountIDs(t *testing.T) {
 		return rec
 	}
 
-	// 预先写入带已删除账号 ID=8 的历史配置（modelTraceHandlerAccounts 仅有 ID=1 可探测 Codex）。
+	// 预先写入带已删除账号 ID=8 的历史配置（modelTraceHandlerAccounts 仅有 ID=1、2 可探测）。
 	legacy := service.DefaultModelTraceSettings()
 	legacy.Enabled = true
 	legacy.AccountMode = "selected"
@@ -191,9 +191,12 @@ func TestModelTraceSettingsFiltersAndCleansDeletedAccountIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "[1]", gjson.Get(rec.Body.String(), "data.account_ids").Raw)
 
-	// Codex 模式下新提交非 OAuth 账号 ID=2（不在历史配置中）仍被拒绝。
+	// API Key 账号也能使用 ModelTrace，未知账号仍被拒绝。
 	invalid := legacy
 	invalid.AccountIDs = []int64{1, 2}
+	raw, _ = json.Marshal(invalid)
+	require.Equal(t, http.StatusOK, request(http.MethodPut, "/settings", string(raw)).Code)
+	invalid.AccountIDs = []int64{1, 99}
 	raw, _ = json.Marshal(invalid)
 	rec = request(http.MethodPut, "/settings", string(raw))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
@@ -251,10 +254,10 @@ func TestModelTraceHistoryEndpoint(t *testing.T) {
 		require.Equal(t, 400, request(query).Code)
 	}
 	entry := service.ModelTraceHistoryEntry{ID: 42, ModelTraceResult: service.ModelTraceResult{FinishedAt: time.Now()}}
-	rec := request("?account_id=7&protocol=bps&model=test&cursor=" + service.ModelTraceEncodeCursor(entry))
+	rec := request("?account_id=7&protocol=codex&model=test&cursor=" + service.ModelTraceEncodeCursor(entry))
 	require.Equal(t, 200, rec.Code)
 	require.EqualValues(t, 7, repo.query.AccountID)
-	require.Equal(t, "bps", repo.query.Protocol)
+	require.Equal(t, "codex", repo.query.Protocol)
 	require.Equal(t, "test", repo.query.Model)
 	require.EqualValues(t, 42, repo.query.Before.ID)
 	require.Equal(t, "[]", gjson.Get(rec.Body.String(), "data.items").Raw)

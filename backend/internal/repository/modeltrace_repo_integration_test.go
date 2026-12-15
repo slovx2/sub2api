@@ -53,7 +53,7 @@ func TestModelTraceRepositoryIsolationAndLeases(t *testing.T) {
 	queued, err = repo.Enqueue(ctx, []int64{account.ID})
 	require.NoError(t, err)
 	require.Equal(t, 1, queued.Running)
-	result := service.ModelTraceResult{AccountID: account.ID, Protocol: "bps", Model: "gpt-6-astra", Status: "success", Probability: .99, Prediction: "gpt-6-astra", StartedAt: time.Now(), FinishedAt: time.Now()}
+	result := service.ModelTraceResult{AccountID: account.ID, Protocol: "codex", Model: "gpt-6-astra", Status: "success", Probability: .99, Prediction: "gpt-6-astra", StartedAt: time.Now(), FinishedAt: time.Now()}
 	require.NoError(t, repo.Save(ctx, result, "owner", service.ModelTraceProbeSnapshot{Target: service.ModelTraceTarget{Protocol: result.Protocol, Model: result.Model}}))
 	result.Status = "error"
 	result.Error = "HTTP 403"

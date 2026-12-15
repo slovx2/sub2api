@@ -93,7 +93,12 @@ func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSett
 	}
 	eligible := map[int64]bool{}
 	for _, a := range accounts {
-		eligible[a.ID] = a.Type != AccountTypeAPIKey || cfg.supportsAPIKey()
+		eligible[a.ID] = true
+	}
+	for id := range cfg.AccountProtocols {
+		if !eligible[id] {
+			delete(cfg.AccountProtocols, id)
+		}
 	}
 	previousSelected := map[int64]bool{}
 	for _, id := range previous.AccountIDs {
@@ -120,9 +125,7 @@ func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSett
 	}
 	ids := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
-		if eligible[account.ID] {
-			ids = append(ids, account.ID)
-		}
+		ids = append(ids, account.ID)
 	}
 	if cfg.Enabled && cfg.AccountMode == "all" && len(ids) == 0 {
 		return cfg, fmt.Errorf("没有可探测账号")
@@ -180,10 +183,14 @@ func (s *ModelTraceService) Summaries(ctx context.Context, accounts []Account) (
 	if err != nil {
 		return nil, err
 	}
+	testTargets := cfg.TestTargets()
 	for i := range accounts {
 		a := &accounts[i]
 		if cfg.Includes(a) && len(cfg.Targets) > 0 || len(results[a.ID]) > 0 {
-			out[a.ID] = modelTraceSummary(cfg, results[a.ID], states[a.ID].Running)
+			scoped := cfg
+			scoped.Targets = cfg.TargetsFor(a.ID)
+			out[a.ID] = modelTraceSummary(scoped, results[a.ID], states[a.ID].Running)
+			out[a.ID].TestTargets = testTargets
 			out[a.ID].AutoSchedule = cfg.autoSchedulesID(a.ID)
 		}
 	}
@@ -338,10 +345,13 @@ func (s *ModelTraceService) lead(parent context.Context, lease ModelTraceLease, 
 	}
 }
 func (s *ModelTraceService) runAccount(ctx context.Context, id int64, cfg ModelTraceSettings, owner string) {
+	delay := time.Duration(cfg.IntervalMinutes) * time.Minute
+	if targets := cfg.TargetsFor(id); len(targets) > 0 && targets[0].Protocol == "text" {
+		delay = textProbeInterval
+	}
 	defer func() {
 		finishCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		delay := time.Duration(cfg.IntervalMinutes) * time.Minute
 		if errors.Is(context.Cause(ctx), errModelTraceConfigChanged) {
 			delay = 0
 		}
@@ -350,6 +360,12 @@ func (s *ModelTraceService) runAccount(ctx context.Context, id int64, cfg ModelT
 		}
 	}()
 	round := s.probeTargets(ctx, id, cfg, owner)
+	for _, result := range round {
+		if result.Recheck {
+			delay = textRecheckInterval
+			return
+		}
+	}
 	// 配置变化或停用而取消的轮次不改调度；此时账号仍处于 running，与下一轮串行。
 	if ctx.Err() == nil {
 		s.applyAutoSchedule(ctx, id, round)
@@ -359,7 +375,7 @@ func (s *ModelTraceService) runAccount(ctx context.Context, id int64, cfg ModelT
 // probeTargets 顺序探测全部目标，返回本轮已保存的结果；出错或取消时提前结束。
 func (s *ModelTraceService) probeTargets(ctx context.Context, id int64, cfg ModelTraceSettings, owner string) []ModelTraceResult {
 	var round []ModelTraceResult
-	for _, target := range cfg.Targets {
+	for _, target := range cfg.TargetsFor(id) {
 		if ctx.Err() != nil {
 			return round
 		}
@@ -372,6 +388,9 @@ func (s *ModelTraceService) probeTargets(ctx context.Context, id int64, cfg Mode
 			continue
 		}
 		result := s.probe(ctx, id, snapshot.Target)
+		if result.Protocol == "text" {
+			result.confirmText(*snapshot)
+		}
 		if ctx.Err() != nil {
 			return round
 		}
@@ -395,7 +414,7 @@ func (s *ModelTraceService) applyAutoSchedule(ctx context.Context, id int64, rou
 	if !cfg.autoSchedulesID(id) {
 		return
 	}
-	schedulable := modelTraceAutoSchedule(cfg.Targets, round)
+	schedulable := modelTraceAutoSchedule(cfg.TargetsFor(id), round)
 	if schedulable == nil {
 		return
 	}
@@ -420,19 +439,24 @@ func (s *ModelTraceService) applyAutoSchedule(ctx context.Context, id int64, rou
 	slog.Info("modeltrace_auto_schedule", "account_id", id, "schedulable", *schedulable)
 }
 
-// TestText 只对当前账号执行一次已配置的文字测试，不访问探测队列、结果仓库或调度开关。
-func (s *ModelTraceService) TestText(ctx context.Context, id int64, model string) (ModelTraceDetail, error) {
+// Test 手动测试独立于定时方式，不访问探测队列、结果仓库或调度开关。
+func (s *ModelTraceService) Test(ctx context.Context, id int64, protocol, model string) (ModelTraceDetail, error) {
 	cfg, err := s.Settings(ctx)
 	if err != nil {
 		return ModelTraceDetail{}, errors.New("读取探测配置失败")
 	}
-	for _, target := range cfg.Targets {
-		if id > 0 && target.Protocol == "text" && target.Model == model {
-			r := s.probeText(ctx, id, model)
-			return ModelTraceDetail{ModelTraceResult: r, Expected: modelTraceTextExpected, Verdict: ModelTraceVerdict(r, modelTraceTextExpected)}, nil
+	for _, target := range cfg.TestTargets() {
+		if id > 0 && target.Protocol == protocol && target.Model == model {
+			var r ModelTraceResult
+			if protocol == "text" {
+				r = s.probeText(ctx, id, model)
+			} else {
+				r = s.probe(ctx, id, target)
+			}
+			return ModelTraceDetail{ModelTraceResult: r, Expected: target.ExpectedModel(), Verdict: ModelTraceVerdict(r, target.ExpectedModel())}, nil
 		}
 	}
-	return ModelTraceDetail{}, errors.New("请选择已配置的文字探测模型")
+	return ModelTraceDetail{}, errors.New("请选择已配置的探测方式和模型")
 }
 
 func (s *ModelTraceService) probeText(parent context.Context, id int64, model string) ModelTraceResult {

@@ -51,7 +51,10 @@ func (l *modelTraceLease) Close() {
 	_ = l.conn.Close()
 }
 func (r *modelTraceRepository) Recover(ctx context.Context, delay time.Duration) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE modeltrace_accounts SET running=FALSE,owner='',requested=FALSE,next_run_at=NOW()+$1*INTERVAL '1 second',updated_at=NOW() WHERE running`, delay.Seconds())
+	_, err := r.db.ExecContext(ctx, `UPDATE modeltrace_accounts a SET running=FALSE,owner='',next_run_at=COALESCE(
+ (SELECT COALESCE(MAX(pending_at) + INTERVAL '2 minutes', NOW() + INTERVAL '10 minutes')
+  FROM modeltrace_streaks WHERE account_id=a.account_id AND active AND protocol='text' HAVING count(*)>0),
+ NOW()+$1*INTERVAL '1 second'),updated_at=NOW() WHERE running`, delay.Seconds())
 	return err
 }
 func modelTraceIDClause(ids []int64) (string, []any) {
@@ -93,7 +96,8 @@ func (r *modelTraceRepository) Enqueue(ctx context.Context, ids []int64) (servic
 	defer tx.Rollback()
 	for _, id := range ids {
 		result, e := tx.ExecContext(ctx, `INSERT INTO modeltrace_accounts(account_id,requested) VALUES($1,TRUE)
-   ON CONFLICT(account_id) DO UPDATE SET requested=TRUE,updated_at=NOW() WHERE NOT modeltrace_accounts.running AND NOT modeltrace_accounts.requested`, id)
+   ON CONFLICT(account_id) DO UPDATE SET requested=TRUE,updated_at=NOW() WHERE NOT modeltrace_accounts.running AND NOT modeltrace_accounts.requested
+   AND NOT EXISTS (SELECT 1 FROM modeltrace_streaks WHERE account_id=$1 AND active AND pending_at > NOW()-INTERVAL '2 minutes')`, id)
 		if e != nil {
 			return out, e
 		}
@@ -162,8 +166,15 @@ func (r *modelTraceRepository) Save(ctx context.Context, result service.ModelTra
 	// 旧代次的结果保留当次预期的历史，但不能重建已被配置变更清除的连续段。
 	if err == nil {
 		since = service.ModelTraceNextMatchedSince(since, result, expected)
-		if _, err = tx.ExecContext(ctx, `UPDATE modeltrace_streaks SET matched_since=$4 WHERE account_id=$1 AND protocol=$2 AND model=$3`,
-			result.AccountID, result.Protocol, result.Model, since); err != nil {
+		var pending *bool
+		var pendingAt *time.Time
+		if result.Recheck {
+			matched := service.ModelTraceVerdict(result, expected) == "matched"
+			pending, pendingAt = &matched, &result.FinishedAt
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE modeltrace_streaks SET matched_since=$4, confirmed_match=$5,pending_match=$6,pending_at=$7
+ WHERE account_id=$1 AND protocol=$2 AND model=$3`,
+			result.AccountID, result.Protocol, result.Model, since, result.ConfirmedMatch, pending, pendingAt); err != nil {
 			return err
 		}
 	}

@@ -112,7 +112,7 @@ func RegisterAdminRoutes(
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
 		admin.POST("/modeltrace/run", h.Admin.Account.RunModelTrace)
-		admin.POST("/modeltrace/test", h.Admin.Account.TestModelTraceText)
+		admin.POST("/modeltrace/test", h.Admin.Account.TestModelTrace)
 		admin.GET("/modeltrace/history", h.Admin.Account.GetModelTraceHistory)
 
 		// 渠道管理

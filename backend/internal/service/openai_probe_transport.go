@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
-	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
 	"github.com/google/uuid"
 )
 
@@ -80,12 +79,12 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 	if !ModelTraceEligible(account) {
 		return reply, errors.New("账号不可探测")
 	}
+	if !isValidModelTraceProtocol(protocol) {
+		return reply, errors.New("不支持的探测方式")
+	}
 	// 只读当前凭证；刷新与凭证缓存完全由已有上游实现负责。
 	token := strings.TrimSpace(account.GetOpenAIAccessToken())
 	if account.IsOpenAIApiKey() {
-		if protocol != "text" {
-			return reply, errors.New("API Key 账号仅支持文字探测")
-		}
 		token = strings.TrimSpace(account.GetOpenAIApiKey())
 	}
 	if token == "" {
@@ -98,7 +97,6 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 	mapped := account.GetMappedModel(model)
 	payload := map[string]any{"model": mapped, "stream": true, "store": false, "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}}}, "reasoning": map[string]any{"effort": "low"}}
 	var req *http.Request
-	var bridge *basispoints.Bridge
 	if account.IsOpenAIApiKey() {
 		base, validationErr := p.gateway.validateUpstreamBaseURL(account.GetOpenAIBaseURL())
 		if validationErr != nil {
@@ -112,20 +110,7 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 			req.Header.Set("Authorization", "Bearer "+token)
 			account.ApplyHeaderOverrides(req.Header)
 		}
-	} else if protocol == "bps" {
-		raw, _ := json.Marshal(payload)
-		body, b, prepareErr := basispoints.Prepare(raw, "modeltrace:"+uuid.NewString(), nil)
-		if prepareErr != nil {
-			return reply, errors.New("BPS 请求构造失败")
-		}
-		bridge = b
-		id := excelBPSAccountID(account, token)
-		if id == "" {
-			return reply, modelTraceCredentialError("缺少 ChatGPT 账号标识")
-		}
-		requestCtx := WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileLongStream))
-		req, err = newExcelBPSRequest(requestCtx, body, token, id)
-	} else if protocol == "codex" || protocol == "text" {
+	} else {
 		mapped = normalizeOpenAIModelForUpstream(account, mapped)
 		payload["model"] = mapped
 		payload["instructions"] = "You are Codex, a coding agent based on GPT-5"
@@ -187,8 +172,6 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 			applyOpenAICodexBetaFeatures(nil, account, req.Header)
 			setOpenAICodexRoutingHintFromBody(req.Header, account, body)
 		}
-	} else {
-		return reply, errors.New("不支持的探测协议")
 	}
 	reply.UpstreamModel = mapped
 	if err != nil {
@@ -199,15 +182,10 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 		proxy = account.Proxy.URL()
 	}
 	var profile *tlsfingerprint.Profile
-	if p.profiles != nil && !account.IsOpenAIApiKey() && protocol != "bps" {
+	if p.profiles != nil && !account.IsOpenAIApiKey() {
 		profile = p.profiles.ResolveTLSProfile(account)
 	}
-	var resp *http.Response
-	if protocol == "bps" {
-		resp, err = p.upstream.Do(req, proxy, account.ID, account.Concurrency)
-	} else {
-		resp, err = p.upstream.DoWithTLS(req, proxy, account.ID, account.Concurrency, profile)
-	}
+	resp, err := p.upstream.DoWithTLS(req, proxy, account.ID, account.Concurrency, profile)
 	if err != nil {
 		return reply, errors.New("探测网络请求失败")
 	}
@@ -216,13 +194,7 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 	if resp.StatusCode != http.StatusOK {
 		return reply, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	var stream io.Reader = resp.Body
-	if bridge != nil {
-		converted := bridge.Stream(resp.Body)
-		defer converted.Close()
-		stream = converted
-	}
-	reply.Text, err = readProbeResponse(stream)
+	reply.Text, err = readProbeResponse(resp.Body)
 	return reply, err
 }
 
