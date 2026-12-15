@@ -63,17 +63,18 @@ func (s *ModelTraceService) Settings(ctx context.Context) (ModelTraceSettings, e
 type ModelTraceAccountOption struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 func (s *ModelTraceService) Accounts(ctx context.Context) ([]ModelTraceAccountOption, error) {
-	accounts, err := s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, AccountTypeOAuth, "", "", 0, "")
+	accounts, err := s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, "", "", "", 0, "")
 	if err != nil {
 		return nil, err
 	}
 	out := []ModelTraceAccountOption{}
 	for i := range accounts {
 		if ModelTraceEligible(&accounts[i]) {
-			out = append(out, ModelTraceAccountOption{accounts[i].ID, accounts[i].Name})
+			out = append(out, ModelTraceAccountOption{accounts[i].ID, accounts[i].Name, accounts[i].Type})
 		}
 	}
 	return out, nil
@@ -92,7 +93,7 @@ func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSett
 	}
 	eligible := map[int64]bool{}
 	for _, a := range accounts {
-		eligible[a.ID] = true
+		eligible[a.ID] = a.Type != AccountTypeAPIKey || cfg.supportsAPIKey()
 	}
 	previousSelected := map[int64]bool{}
 	for _, id := range previous.AccountIDs {
@@ -109,7 +110,7 @@ func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSett
 		if previousSelected[id] {
 			continue
 		}
-		return cfg, fmt.Errorf("账号 %d 不是可探测的普通 OpenAI OAuth 账号", id)
+		return cfg, fmt.Errorf("账号 %d 不支持当前探测方式", id)
 	}
 	if len(cleanedAccountIDs) != len(cfg.AccountIDs) {
 		cfg.AccountIDs = cleanedAccountIDs
@@ -117,12 +118,14 @@ func (s *ModelTraceService) SaveSettings(ctx context.Context, cfg ModelTraceSett
 			return cfg, err
 		}
 	}
-	if cfg.Enabled && cfg.AccountMode == "all" && len(accounts) == 0 {
-		return cfg, fmt.Errorf("没有可探测账号")
-	}
 	ids := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
-		ids = append(ids, account.ID)
+		if eligible[account.ID] {
+			ids = append(ids, account.ID)
+		}
+	}
+	if cfg.Enabled && cfg.AccountMode == "all" && len(ids) == 0 {
+		return cfg, fmt.Errorf("没有可探测账号")
 	}
 	if err = s.repo.UpdateSettings(ctx, cfg, ids); err != nil {
 		return cfg, err
@@ -139,7 +142,7 @@ func (s *ModelTraceService) RunNow(ctx context.Context) (ModelTraceQueueResult, 
 	if !cfg.Enabled {
 		return out, fmt.Errorf("请先保存并启用 ModelTrace")
 	}
-	accounts, err := s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, AccountTypeOAuth, "", "", 0, "")
+	accounts, err := s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, "", "", "", 0, "")
 	if err != nil {
 		return out, err
 	}
@@ -275,7 +278,7 @@ func (s *ModelTraceService) lead(parent context.Context, lease ModelTraceLease, 
 		}
 		// 全量关联加载最多每分钟一次；显式唤醒立即刷新，新账号自动纳入下一轮。
 		if time.Since(refreshedAt) >= time.Minute {
-			accounts, err = s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, AccountTypeOAuth, "", "", 0, "")
+			accounts, err = s.accounts.ListAllWithFilters(ctx, PlatformOpenAI, "", "", "", 0, "")
 			if err != nil {
 				slog.Warn("modeltrace_accounts_unavailable")
 				return
@@ -401,7 +404,7 @@ func (s *ModelTraceService) applyAutoSchedule(ctx context.Context, id int64, rou
 		slog.Warn("modeltrace_auto_schedule_failed", "account_id", id, "error", err)
 		return
 	}
-	if !ModelTraceEligible(account) || account.Schedulable == *schedulable {
+	if !cfg.Includes(account) || account.Schedulable == *schedulable {
 		return
 	}
 	if *schedulable && !modelTraceCanOpen(account, time.Now()) {
@@ -422,32 +425,25 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 	result := ModelTraceResult{AccountID: id, Protocol: target.Protocol, Model: target.Model, Status: "error", BankVersion: modeltrace.Version(), StartedAt: time.Now()}
 	// 每个目标读取一次最新账号；挑战之间复用只读快照，不介入凭证刷新。
 	account, accountErr := s.accounts.GetByID(ctx, id)
-	if target.Protocol == "image" {
-		result.BankVersion = "image-model-check"
+	if target.Protocol == "text" {
+		result.BankVersion = "text-keyword"
 		if accountErr != nil || !ModelTraceEligible(account) {
 			result.Error = "账号不可探测"
 		} else {
-			requestCtx, stop := context.WithTimeout(ctx, 240*time.Second)
-			reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, "")
+			requestCtx, stop := context.WithTimeout(ctx, 60*time.Second)
+			reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, modelTraceTextPrompt)
 			stop()
 			result.UpstreamModel = reply.UpstreamModel
 			sample := ModelTraceSample{HTTPStatus: reply.Status}
 			if err != nil {
 				sample.Error = err.Error()
 				result.Error = sample.Error
+			} else if !strings.Contains(reply.Text, modelTraceTextExpected) {
+				result.Error = "回复未包含「" + modelTraceTextExpected + "」"
+				sample.Error = result.Error
 			} else {
-				// 图片探测成功出图时，优先采用上游实际声明的模型名（风控降级会返回 gpt-image-2-codex 等）；
-				// 若上游未覆写模型名（正常未降级响应可能省略 model 字段），按实际请求的模型名记为预测结果。
-				prediction := strings.TrimSpace(reply.ResponseModel)
-				if prediction == "" {
-					prediction = strings.TrimSpace(reply.UpstreamModel)
-				}
-				if prediction == "" {
-					prediction = target.Model
-				}
 				result.Status = "success"
-				result.Error = ""
-				result.Prediction = prediction
+				result.Prediction = modelTraceTextExpected
 				result.Probability = 1
 			}
 			result.Samples = append(result.Samples, sample)
@@ -468,7 +464,7 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 			result.Error = "账号不可探测"
 			break
 		}
-		requestCtx, stop := context.WithTimeout(ctx, 240*time.Second)
+		requestCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 		reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, challenge.Prompt)
 		stop()
 		result.UpstreamModel = reply.UpstreamModel

@@ -13,8 +13,11 @@ import (
 )
 
 func isValidModelTraceProtocol(protocol string) bool {
-	return protocol == "codex" || protocol == "bps" || protocol == "image"
+	return protocol == "codex" || protocol == "bps" || protocol == "text"
 }
+
+const modelTraceTextPrompt = "叮咚鸡"
+const modelTraceTextExpected = "大狗叫"
 
 const modelTraceSettingKey = "modeltrace"
 
@@ -25,6 +28,9 @@ type ModelTraceTarget struct {
 }
 
 func (t ModelTraceTarget) ExpectedModel() string {
+	if t.Protocol == "text" {
+		return modelTraceTextExpected
+	}
 	if t.Expected != "" {
 		return t.Expected
 	}
@@ -76,8 +82,11 @@ func (s *ModelTraceSettings) Validate() error {
 		t := &s.Targets[i]
 		t.Model = strings.TrimSpace(t.Model)
 		t.Expected = strings.TrimSpace(t.Expected)
+		if t.Protocol == "text" {
+			t.Expected = ""
+		}
 		if !isValidModelTraceProtocol(t.Protocol) {
-			return fmt.Errorf("协议只能为 codex、bps 或 image")
+			return fmt.Errorf("协议只能为 codex、bps 或 text")
 		}
 		if t.Model == "" || len(t.Model) > 256 || len(t.Expected) > 256 {
 			return fmt.Errorf("模型名不能为空且不能超过 256 字节")
@@ -100,10 +109,15 @@ func (s *ModelTraceSettings) Validate() error {
 	return nil
 }
 func ModelTraceEligible(a *Account) bool {
-	return a != nil && a.IsOpenAIOAuth() && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !a.IsOpenAIPersonalAccessToken()
+	return a != nil && (a.IsOpenAIOAuth() || a.IsOpenAIApiKey()) && !a.IsShadow() && !a.IsOpenAIAgentIdentity() && !a.IsOpenAIPersonalAccessToken()
+}
+
+// API Key 只支持文字探测，绝不能将其凭证发往 OAuth 专用端点。
+func (s ModelTraceSettings) supportsAPIKey() bool {
+	return len(s.Targets) > 0 && !slices.ContainsFunc(s.Targets, func(t ModelTraceTarget) bool { return t.Protocol != "text" })
 }
 func (s ModelTraceSettings) Includes(a *Account) bool {
-	if !ModelTraceEligible(a) {
+	if !ModelTraceEligible(a) || (a.IsOpenAIApiKey() && !s.supportsAPIKey()) {
 		return false
 	}
 	return s.includesID(a.ID)

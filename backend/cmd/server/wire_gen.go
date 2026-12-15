@@ -183,7 +183,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	channelMonitorV2Service := service.ProvideChannelMonitorV2Service(channelMonitorV2Repository, settingService)
 	channelMonitorV2Handler := handler.NewChannelMonitorV2Handler(channelMonitorV2Service, apiKeyService)
 	modelTraceRepository := repository.NewModelTraceRepository(db)
-	openAIProbeTransport := service.NewOpenAIProbeTransport(httpUpstream, tlsFingerprintProfileService)
+	openAIProbeTransport := service.NewOpenAIProbeTransport(httpUpstream, tlsFingerprintProfileService, openAIGatewayService)
 	modelTraceService := service.ProvideModelTraceService(settingService, accountRepository, modelTraceRepository, openAIProbeTransport)
 	dashboardAggregationRepository := repository.NewDashboardAggregationRepository(db)
 	dashboardStatsCache := repository.NewDashboardCache(redisClient, configConfig)

@@ -1,6 +1,6 @@
 import { apiClient } from '../client'
 
-export type ProbeProtocol = 'codex' | 'bps' | 'image'
+export type ProbeProtocol = 'codex' | 'bps' | 'text'
 export interface ModelTraceTarget { protocol: ProbeProtocol; model: string; expected_model: string }
 export interface ModelTraceConfig {
   enabled: boolean
@@ -12,7 +12,7 @@ export interface ModelTraceConfig {
   concurrency: number
 }
 export interface ModelTraceDetail {
-  protocol: ProbeProtocol
+  protocol: ProbeProtocol | 'image'
   model: string
   expected_model: string
   upstream_model?: string
@@ -30,7 +30,7 @@ export interface ModelTraceHistoryPage { items: ModelTraceHistoryEntry[]; next_c
 export const getModelTraceHistory = async (params: { account_id: number; protocol?: ProbeProtocol; model?: string; cursor?: string }) =>
   (await apiClient.get<ModelTraceHistoryPage>('/admin/modeltrace/history', { params })).data
 export interface ModelTraceSummary { enabled: boolean; running: boolean; auto_schedule: boolean; matched: number; mismatched: number; details: ModelTraceDetail[] }
-export interface ModelTraceSettingsResponse { config: ModelTraceConfig; accounts: { id: number; name: string }[]; candidates: string[]; bank_version: string }
+export interface ModelTraceSettingsResponse { config: ModelTraceConfig; accounts: { id: number; name: string; type: string }[]; candidates: string[]; bank_version: string }
 export const getModelTraceSettings = async () => (await apiClient.get<ModelTraceSettingsResponse>('/admin/settings/modeltrace')).data
 export const saveModelTraceSettings = async (config: ModelTraceConfig) => (await apiClient.put<ModelTraceConfig>('/admin/settings/modeltrace', config)).data
 export const runModelTrace = async () => (await apiClient.post<{ accepted: number; running: number; unavailable: number }>('/admin/modeltrace/run')).data

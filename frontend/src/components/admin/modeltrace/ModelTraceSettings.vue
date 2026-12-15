@@ -8,18 +8,18 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 const { t } = useI18n()
 const app = useAppStore()
 const config = ref<ModelTraceConfig>()
-const accounts = ref<{ id: number; name: string }[]>([])
+const accounts = ref<{ id: number; name: string; type: string }[]>([])
 const candidates = ref<string[]>([])
 const saved = ref('')
 const search = ref('')
 const autoSearch = ref('')
 const busy = ref(false)
 const loadError = ref(false)
-const protocols: ProbeProtocol[] = ['codex', 'bps', 'image']
+const protocols: ProbeProtocol[] = ['codex', 'bps', 'text']
 function protocolLabel(protocol: ProbeProtocol): string {
   if (protocol === 'codex') return 'Codex'
   if (protocol === 'bps') return 'BPS'
-  return t('modeltrace.protocolImage')
+  return t('modeltrace.protocolText')
 }
 // 编辑、删除相邻行不改变当前行的身份，也不将界面标识发送给后端。
 const targetKeys = new WeakMap<ModelTraceTarget, number>()
@@ -30,8 +30,11 @@ function targetKey(target: ModelTraceTarget): number {
   return key
 }
 const dirty = computed(() => JSON.stringify(config.value) !== saved.value)
-const filtered = computed(() => accounts.value.filter(a => a.name.toLowerCase().includes(search.value.toLowerCase())))
-const autoFiltered = computed(() => accounts.value.filter(a => a.name.toLowerCase().includes(autoSearch.value.toLowerCase())))
+const eligible = computed(() => accounts.value.filter(a =>
+  a.type !== 'apikey' || config.value?.targets.every(target => target.protocol === 'text')
+))
+const filtered = computed(() => eligible.value.filter(a => a.name.toLowerCase().includes(search.value.toLowerCase())))
+const autoFiltered = computed(() => eligible.value.filter(a => a.name.toLowerCase().includes(autoSearch.value.toLowerCase())))
 // 自动调度可以预先勾选；只有同时纳入探测的账号才会生效。
 function probed(id: number): boolean {
   return !!config.value && (config.value.account_mode === 'all' || config.value.account_ids.includes(id))
@@ -48,16 +51,17 @@ async function load() {
 }
 function toggleProtocol(protocol: ProbeProtocol, enabled: boolean) {
   if (!config.value) return
-  if (enabled) config.value.targets.push({ protocol, model: protocol === 'image' ? 'gpt-image-2.6-flare' : '', expected_model: '' })
+  if (enabled) config.value.targets.push({ protocol, model: protocol === 'text' ? 'gpt-6.3-astra' : '', expected_model: '' })
   else config.value.targets = config.value.targets.filter(target => target.protocol !== protocol)
 }
-function selectAll() { if (config.value) config.value.account_ids = accounts.value.map(a => a.id) }
-function selectAllAuto() { if (config.value) config.value.auto_schedule_account_ids = accounts.value.map(a => a.id) }
+function selectAll() { if (config.value) config.value.account_ids = eligible.value.map(a => a.id) }
+function selectAllAuto() { if (config.value) config.value.auto_schedule_account_ids = eligible.value.map(a => a.id) }
 async function save() {
   if (!config.value) return
   busy.value = true
   try {
-    config.value = await saveModelTraceSettings(config.value)
+    const ids = new Set(eligible.value.map(a => a.id))
+    config.value = await saveModelTraceSettings({ ...config.value, account_ids: config.value.account_ids.filter(id => ids.has(id)) })
     saved.value = JSON.stringify(config.value)
     app.showSuccess(t('modeltrace.saved'))
   } catch (error) { app.showError(extractApiErrorMessage(error, t('modeltrace.error'))) } finally { busy.value = false }
@@ -94,7 +98,7 @@ onMounted(load)
           <label v-for="account in filtered" :key="account.id" class="flex items-center gap-2">
             <input v-model="config.account_ids" type="checkbox" :value="account.id">{{ account.name }} <span class="text-xs text-gray-400">#{{ account.id }}</span>
           </label>
-          <span v-if="!accounts.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
+          <span v-if="!eligible.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
         </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-2">
@@ -108,15 +112,16 @@ onMounted(load)
           <div v-if="target.protocol === protocol" class="space-y-1">
             <div class="flex flex-wrap items-end gap-2">
               <label class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.request') }}</span><input v-model="target.model" class="input mt-1" maxlength="256" :placeholder="t('modeltrace.request')"></label>
-              <label class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.expected') }}</span><input v-model="target.expected_model" class="input mt-1" maxlength="256" :placeholder="target.model || t('modeltrace.expected')"></label>
+              <span v-if="protocol === 'text'" class="pb-2 text-sm" :title="t('modeltrace.textRule')">叮咚鸡 → 大狗叫</span>
+              <label v-else class="min-w-40 flex-1 text-xs"><span>{{ t('modeltrace.expected') }}</span><input v-model="target.expected_model" class="input mt-1" maxlength="256" :placeholder="target.model || t('modeltrace.expected')"></label>
               <button type="button" class="btn btn-secondary" @click="config.targets.splice(index, 1)">{{ t('modeltrace.remove') }}</button>
             </div>
-            <p v-if="protocol !== 'image' && (target.expected_model.trim() || target.model.trim()) && !candidates.includes(target.expected_model.trim() || target.model.trim())" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.unknownModel') }}</p>
+            <p v-if="protocol !== 'text' && (target.expected_model.trim() || target.model.trim()) && !candidates.includes(target.expected_model.trim() || target.model.trim())" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.unknownModel') }}</p>
           </div>
         </template>
         <button v-if="config.targets.some(t => t.protocol === protocol)" type="button" class="btn btn-secondary text-xs" @click="config.targets.push({ protocol, model: '', expected_model: '' })">{{ t('modeltrace.add') }}</button>
       </fieldset>
-      <p class="text-xs text-gray-500">{{ t('modeltrace.bank') }}</p>
+      <p v-if="config.targets.some(target => target.protocol !== 'text')" class="text-xs text-gray-500">{{ t('modeltrace.bank') }}</p>
       <fieldset class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700" data-testid="modeltrace-auto-schedule">
         <legend class="px-1 text-sm font-medium">{{ t('modeltrace.autoSchedule') }}</legend>
         <p class="text-xs text-gray-500">{{ t('modeltrace.autoScheduleHint') }}</p>
@@ -130,7 +135,7 @@ onMounted(load)
             <input v-model="config.auto_schedule_account_ids" type="checkbox" :value="account.id">{{ account.name }} <span class="text-xs text-gray-400">#{{ account.id }}</span>
             <span v-if="config.auto_schedule_account_ids.includes(account.id) && !probed(account.id)" class="text-xs text-amber-600 dark:text-amber-400">{{ t('modeltrace.notProbed') }}</span>
           </label>
-          <span v-if="!accounts.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
+          <span v-if="!eligible.length" class="text-gray-500">{{ t('modeltrace.empty') }}</span>
         </div>
       </fieldset>
       <div class="flex flex-wrap items-center gap-3">

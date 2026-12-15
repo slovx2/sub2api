@@ -73,7 +73,7 @@ func TestModelTraceCredentialFailureStopsCombination(t *testing.T) {
 			}
 			svc, _, cfg := modelTraceReviewService(t, a)
 			upstream := &probeHTTP{}
-			svc.caller = NewOpenAIProbeTransport(upstream, nil)
+			svc.caller = NewOpenAIProbeTransport(upstream, nil, nil)
 			cfg.Targets[0].Protocol = protocol
 			result := svc.probe(context.Background(), a.ID, cfg.Targets[0])
 			require.Equal(t, "error", result.Status)

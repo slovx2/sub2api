@@ -24,9 +24,9 @@ func TestModelTraceSettingsValidation(t *testing.T) {
 	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: " gpt-6-astra "}}
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, "gpt-6-astra", cfg.Targets[0].ExpectedModel())
-	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "image", Model: " gpt-image-2.6-flare "})
+	cfg.Targets = append(cfg.Targets, ModelTraceTarget{Protocol: "text", Model: " gpt-6.3-astra "})
 	require.NoError(t, cfg.Validate())
-	require.Equal(t, "gpt-image-2.6-flare", cfg.Targets[1].ExpectedModel())
+	require.Equal(t, "大狗叫", cfg.Targets[1].ExpectedModel())
 	cfg.Targets = cfg.Targets[:1]
 	cfg.Targets[0].Expected = "gpt-5.6-luna"
 	require.Equal(t, "gpt-5.6-luna", cfg.Targets[0].ExpectedModel())
@@ -121,7 +121,7 @@ func TestModelTraceSaveSettingsCleansDeletedAccountIDs(t *testing.T) {
 	invalid.AccountIDs = []int64{3, 99}
 	_, err = svc.SaveSettings(context.Background(), invalid)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "账号 99 不是可探测的普通 OpenAI OAuth 账号")
+	require.Contains(t, err.Error(), "账号 99 不支持当前探测方式")
 }
 func TestModelTraceAccountEligibility(t *testing.T) {
 	account := probeTestAccount()
@@ -132,7 +132,13 @@ func TestModelTraceAccountEligibility(t *testing.T) {
 	account.ID = 999
 	require.True(t, cfg.Includes(account))
 	account.Type = AccountTypeAPIKey
-	require.False(t, ModelTraceEligible(account))
+	require.True(t, ModelTraceEligible(account))
+	cfg.Targets = []ModelTraceTarget{{Protocol: "codex", Model: "gpt-6"}}
+	require.False(t, cfg.Includes(account))
+	cfg.Targets[0].Protocol = "text"
+	require.True(t, cfg.Includes(account))
+	cfg.Targets[0].Protocol = "image"
+	require.Error(t, cfg.Validate())
 	account.Type = AccountTypeOAuth
 	account.Credentials["auth_mode"] = "personal_access_token"
 	require.False(t, ModelTraceEligible(account))

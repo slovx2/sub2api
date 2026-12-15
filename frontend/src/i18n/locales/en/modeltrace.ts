@@ -3,7 +3,7 @@ export default {
     protocol: 'Protocol', allProtocols: 'All protocols', filter: 'Filter / refresh', time: 'Completed', result: 'Verdict',
     noHistory: 'No probes in the last 24 hours', historyError: 'Unable to load probe history', loadMore: 'Load more',
     streak: 'Matching for {duration}', streakUnderMinute: 'Matching for less than a minute', days: '{n}d', hours: '{n}h', minutes: '{n}m',
-    description: 'Identify models returned by OpenAI OAuth accounts on a schedule. Probes leave account state unchanged unless auto scheduling is selected for an account.',
+    description: 'Text probes support OpenAI accounts. Codex and BPS require OAuth. Probes leave account state unchanged unless auto scheduling is selected for an account.',
     autoSchedule: 'Toggle scheduling from probe results', autoScheduled: 'Auto scheduling', notProbed: 'Not probed, inactive',
     autoScheduleHint: 'Applies to selected accounts while probes are enabled and the account is probed. Scheduling turns on when every target in a round matches, and turns off when any target mismatches, is uncertain, or cannot be determined (including request failures or insufficient samples). Takes effect after the next completed round (use "Probe now"); manual changes to the scheduling switch are overwritten by the next round. Accounts with a BPS 403 marker, in error state, or expired are never turned on automatically.',
     enabled: 'Enable probes', all: 'All accounts (including new accounts)', selected: 'Select accounts', selectAll: 'Select all current accounts', clear: 'Clear', search: 'Search accounts',
@@ -11,5 +11,5 @@ export default {
     unknownModel: 'The expected model is not in the fingerprint bank and cannot be identified.', bank: 'Probabilities compare only the fingerprint candidates. Unlisted models may match an existing candidate.',
     save: 'Save probe settings', run: 'Probe now', saved: 'Probe settings saved', queued: 'Queued {accepted} accounts; {running} running or queued; {unavailable} unavailable.',
     error: 'Operation failed', loading: 'Loading…', dirty: 'Save settings before probing.', disabled: 'Disabled', running: 'Probing', matched: 'Matched', mismatched: 'Mismatched',
-    pending: 'Pending', uncertain: 'Uncertain', failed: 'Undetermined', actual: 'Upstream request', retry: 'Retry', empty: 'No eligible accounts', enabledProtocol: 'Enable {protocol}', protocolImage: 'Image Probe',
+    pending: 'Pending', uncertain: 'Uncertain', failed: 'Undetermined', actual: 'Upstream request', retry: 'Retry', empty: 'No eligible accounts', enabledProtocol: 'Enable {protocol}', protocolText: 'Text Probe', textRule: 'The completed reply must contain 大狗叫', protocolImage: 'Image (historical)',
 }

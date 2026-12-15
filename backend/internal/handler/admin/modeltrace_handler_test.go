@@ -125,7 +125,7 @@ func TestModelTraceSettingsAndRunEndpoints(t *testing.T) {
 	require.Equal(t, int64(30), gjson.Get(rec.Body.String(), "data.config.interval_minutes").Int())
 	require.Equal(t, "[]", gjson.Get(rec.Body.String(), "data.config.auto_schedule_account_ids").Raw)
 	require.Len(t, gjson.Get(rec.Body.String(), "data.candidates").Array(), 13)
-	require.Len(t, gjson.Get(rec.Body.String(), "data.accounts").Array(), 1)
+	require.Len(t, gjson.Get(rec.Body.String(), "data.accounts").Array(), 2)
 	require.NotContains(t, rec.Body.String(), "never-expose")
 	require.Equal(t, 400, request(http.MethodPost, "/run", "").Code)
 	cfg := service.DefaultModelTraceSettings()
@@ -172,7 +172,7 @@ func TestModelTraceSettingsFiltersAndCleansDeletedAccountIDs(t *testing.T) {
 		return rec
 	}
 
-	// 预先写入带已删除账号 ID=8 的历史配置（modelTraceHandlerAccounts 仅有 ID=1 可探测）。
+	// 预先写入带已删除账号 ID=8 的历史配置（modelTraceHandlerAccounts 仅有 ID=1 可探测 Codex）。
 	legacy := service.DefaultModelTraceSettings()
 	legacy.Enabled = true
 	legacy.AccountMode = "selected"
@@ -191,7 +191,7 @@ func TestModelTraceSettingsFiltersAndCleansDeletedAccountIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, "[1]", gjson.Get(rec.Body.String(), "data.account_ids").Raw)
 
-	// 新提交非 OAuth 账号 ID=2（不在历史配置中）仍被拒绝。
+	// Codex 模式下新提交非 OAuth 账号 ID=2（不在历史配置中）仍被拒绝。
 	invalid := legacy
 	invalid.AccountIDs = []int64{1, 2}
 	raw, _ = json.Marshal(invalid)

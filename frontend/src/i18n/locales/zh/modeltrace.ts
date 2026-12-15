@@ -3,7 +3,7 @@ export default {
     protocol: '协议', allProtocols: '全部协议', filter: '筛选 / 刷新', time: '完成时间', result: '判定结果',
     noHistory: '最近 24 小时暂无探测记录', historyError: '历史记录加载失败', loadMore: '加载更多',
     streak: '连续匹配 {duration}', streakUnderMinute: '连续匹配不足 1 分钟', days: '{n} 天', hours: '{n} 小时', minutes: '{n} 分钟',
-    description: '定时识别 OpenAI OAuth 账号实际返回的模型。探测默认不修改账号状态，仅对勾选自动调度的账号开关调度。',
+    description: 'OpenAI 账号支持文字探测，Codex 和 BPS 仅支持 OAuth。探测默认不修改账号状态，仅对勾选自动调度的账号开关调度。',
     autoSchedule: '根据探测结果自动开关调度', autoScheduled: '自动调度', notProbed: '未纳入探测，暂不生效',
     autoScheduleHint: '勾选的账号在启用探测且纳入探测后生效：一轮探测全部匹配则打开调度，出现不匹配、低置信度或无法判定（含请求失败/样本不足）均关闭调度。下一轮探测完成后生效（可点“立即探测”）；手动修改的调度开关会被下一轮覆盖。带 BPS 403 标记、错误状态或已过期的账号不会被自动打开。',
     enabled: '启用探测', all: '全部账号（自动包含新增账号）', selected: '手动选择', selectAll: '全选当前账号', clear: '清空', search: '搜索账号',
@@ -11,5 +11,5 @@ export default {
     unknownModel: '预期模型尚未收录，无法识别为该模型。', bank: '评分仅在指纹库候选范围内比较；未收录模型也可能被归入现有候选。',
     save: '保存探测设置', run: '立即探测', saved: '探测设置已保存', queued: '已提交 {accepted} 个账号，{running} 个运行中或已排队，{unavailable} 个不可执行。',
     error: '操作失败', loading: '加载中…', dirty: '请先保存配置再立即探测。', disabled: '已停用', running: '探测中', matched: '匹配', mismatched: '不匹配',
-    pending: '待探测', uncertain: '无法确定', failed: '无法判定', actual: '实际请求', retry: '重试', empty: '没有符合条件的账号', enabledProtocol: '启用 {protocol}', protocolImage: '图片探测 (Image)',
+    pending: '待探测', uncertain: '无法确定', failed: '无法判定', actual: '实际请求', retry: '重试', empty: '没有符合条件的账号', enabledProtocol: '启用 {protocol}', protocolText: '文字探测 (Text)', textRule: '完整回复包含「大狗叫」即匹配', protocolImage: '图片（历史）',
 }
