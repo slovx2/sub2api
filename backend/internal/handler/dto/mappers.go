@@ -764,9 +764,17 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 	}
 	usageLog := usageLogFromServiceUser(l)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
+	// 混合分组在转发前改写模型，透传时可能只在 Model 留下发送值。
+	// 与上游模型统计口径一致，不能用响应声明的模型推断发送值。
+	upstreamModel := l.UpstreamModel
+	if upstreamModel == nil || strings.TrimSpace(*upstreamModel) == "" {
+		if sent := strings.TrimSpace(l.Model); sent != "" && sent != strings.TrimSpace(usageLog.Model) {
+			upstreamModel = &sent
+		}
+	}
 	return &AdminUsageLog{
 		UsageLog:                usageLog,
-		UpstreamModel:           l.UpstreamModel,
+		UpstreamModel:           upstreamModel,
 		UpstreamReasoningEffort: adminUpstreamReasoningEffort(l),
 		UpstreamResponseModel:   l.UpstreamResponseModel,
 		UpstreamModelMismatch:   l.UpstreamModelMismatch,

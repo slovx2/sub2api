@@ -112,7 +112,7 @@ type UsageLog struct {
 	// Empty should be treated as Model for backward compatibility with historical rows.
 	RequestedModel string
 	// UpstreamModel is the actual model sent to the upstream provider after mapping.
-	// Nil means no mapping was applied (requested model was used as-is).
+	// 未单独记录时使用 Model；混合分组可能已将 RequestedModel 改写为 Model。
 	UpstreamModel *string
 	// UpstreamResponseModel is the model declared by the successful upstream
 	// response before client-facing model rewrites or protocol conversion.

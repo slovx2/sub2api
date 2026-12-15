@@ -161,6 +161,37 @@ func TestUsageLogFromService_UsesRequestedModelAndKeepsUpstreamAdminOnly(t *test
 	require.Contains(t, string(adminJSON), `"upstream_model_mismatch":true`)
 }
 
+func TestUsageLogFromServiceAdminCompositeRoute(t *testing.T) {
+	t.Parallel()
+
+	// 混合分组先改写模型，随后透传，历史记录没有单独的上游模型和映射链。
+	log := &service.UsageLog{RequestedModel: "gpt-6.2-astra", Model: "gpt-6.3-astra"}
+	admin := UsageLogFromServiceAdmin(log)
+	require.Equal(t, "gpt-6.2-astra", admin.Model)
+	require.Equal(t, &log.Model, admin.UpstreamModel)
+	require.Nil(t, log.UpstreamModel)
+	userJSON, err := json.Marshal(UsageLogFromService(log))
+	require.NoError(t, err)
+	require.NotContains(t, string(userJSON), "gpt-6.3-astra")
+
+	// 上游声明的模型可能与发送值不同，不能把响应差异当成路由映射。
+	response, mismatch := "other-model", true
+	log.UpstreamResponseModel, log.UpstreamModelMismatch = &response, &mismatch
+	admin = UsageLogFromServiceAdmin(log)
+	require.Equal(t, &log.Model, admin.UpstreamModel)
+	require.Equal(t, &response, admin.UpstreamResponseModel)
+	require.Equal(t, &mismatch, admin.UpstreamModelMismatch)
+	log.RequestedModel = log.Model
+	require.Nil(t, UsageLogFromServiceAdmin(log).UpstreamModel)
+
+	// 账号还有二次映射时，以显式上游和原始链路为准。
+	final, chain := "provider-model", "alias→gpt-6.3-astra→provider-model"
+	log.RequestedModel, log.UpstreamModel, log.ModelMappingChain = "alias", &final, &chain
+	admin = UsageLogFromServiceAdmin(log)
+	require.Equal(t, &final, admin.UpstreamModel)
+	require.Equal(t, &chain, admin.ModelMappingChain)
+}
+
 func TestUsageLogFromService_KeepsUserBillingAndIPWithoutAdminCostFields(t *testing.T) {
 	t.Parallel()
 
