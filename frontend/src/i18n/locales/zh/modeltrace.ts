@@ -1,4 +1,5 @@
 export default {
+    actualReply: '实际回复', emptyReply: '（空回复）',
     history: '最近 24 小时探测历史', historyHint: '展示当次预期与判定；修改预期不会改写历史。', historyExpected: '当次预期',
     protocol: '协议', allProtocols: '全部协议', filter: '筛选 / 刷新', time: '完成时间', result: '判定结果',
     noHistory: '最近 24 小时暂无探测记录', historyError: '历史记录加载失败', loadMore: '加载更多',

@@ -21,6 +21,7 @@ export interface ModelTraceDetail {
   probability: number
   verdict: 'matched' | 'mismatched' | 'unknown'
   error?: string
+  actual_reply?: string
   finished_at: string
   bank_version: string
   matched_since: string | null

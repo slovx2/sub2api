@@ -439,6 +439,9 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 				sample.Error = err.Error()
 				result.Error = sample.Error
 			} else if !strings.Contains(reply.Text, modelTraceTextExpected) {
+				// PostgreSQL JSONB 不接受 NUL 字符，以可见符号代替，避免整次探测写入失败。
+				actual := strings.ReplaceAll(reply.Text, "\x00", "␀")
+				result.ActualReply = &actual
 				result.Error = "回复未包含「" + modelTraceTextExpected + "」"
 				sample.Error = result.Error
 			} else {

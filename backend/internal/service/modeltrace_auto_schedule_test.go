@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -284,7 +285,30 @@ func TestModelTraceTextProbeSingleRequestAndAutoSchedule(t *testing.T) {
 		res := svc.probe(context.Background(), a.ID, target)
 		require.Equal(t, 1, calls)
 		require.Equal(t, tc.matched, res.Status == "success")
+		if tc.err != nil || tc.matched {
+			require.Nil(t, res.ActualReply)
+		} else {
+			require.Equal(t, &tc.text, res.ActualReply)
+		}
 		require.Equal(t, tc.matched, ModelTraceVerdict(res, target.ExpectedModel()) == "matched")
 		require.Equal(t, &tc.matched, modelTraceAutoSchedule([]ModelTraceTarget{target}, []ModelTraceResult{res}))
+	}
+}
+
+func TestModelTraceTextMismatchPreviewAndHistory(t *testing.T) {
+	cfg := DefaultModelTraceSettings()
+	cfg.Targets = []ModelTraceTarget{{Protocol: "text", Model: "gpt-6.3-astra"}}
+	reply := strings.Repeat("鸡", 400)
+	result := ModelTraceResult{Protocol: "text", Model: cfg.Targets[0].Model, Status: "error", ActualReply: &reply}
+	summary := modelTraceSummary(cfg, []ModelTraceResult{result}, false)
+	require.Equal(t, 1, summary.Mismatched)
+	require.Equal(t, strings.Repeat("鸡", 341)+"…", *summary.Details[0].ActualReply)
+	for _, text := range []string{reply, ""} {
+		result.ActualReply = &text
+		raw, err := json.Marshal(result)
+		require.NoError(t, err)
+		var history ModelTraceHistoryEntry
+		require.NoError(t, json.Unmarshal(raw, &history))
+		require.Equal(t, &text, history.ActualReply)
 	}
 }

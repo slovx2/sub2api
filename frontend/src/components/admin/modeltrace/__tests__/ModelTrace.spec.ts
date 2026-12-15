@@ -19,6 +19,35 @@ const summary = (): ModelTraceSummary => ({ enabled: true, running: false, auto_
 afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
 beforeEach(() => { vi.clearAllMocks(); api.history.mockResolvedValue({ items: [] }) })
 describe('ModelTrace 摘要', () => {
+  it('文字不匹配时提示框显示实际回复，历史区分空回复、旧记录和调用错误', async () => {
+    const detail = {
+      ...summary().details[0], protocol: 'text' as const, expected_model: '大狗叫',
+      status: 'error' as const, verdict: 'mismatched' as const, error: '回复未包含「大狗叫」',
+    }
+    const reply = '叮咚！\n<b>小猫叫</b>'
+    const value = { ...summary(), matched: 0, mismatched: 1, details: [{ ...detail, actual_reply: reply }] }
+    api.history.mockResolvedValueOnce({ items: [
+      { ...detail, id: 4, actual_reply: reply },
+      { ...detail, id: 3, actual_reply: '' },
+      { ...detail, id: 2 },
+      { ...detail, id: 1, error: 'HTTP 503' },
+    ] })
+    const wrapper = mount(ModelTraceBadge, { props: { accountId: 42, summary: value }, attachTo: document.body, global: { plugins: [i18n()] } })
+    await wrapper.get('button').trigger('focusin')
+    const tooltip = document.querySelector('[role="tooltip"]')!
+    expect(tooltip.textContent).toContain('实际回复: ' + reply)
+    expect(tooltip.querySelector('b')).toBeNull()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    const rows = document.querySelectorAll('[role="dialog"] tbody tr')
+    expect(rows[0].textContent).toContain('实际回复: ' + reply)
+    expect(rows[1].textContent).toContain('（空回复）')
+    expect(rows[2].textContent).toContain(detail.error)
+    expect(rows[2].textContent).not.toContain('实际回复')
+    expect(rows[3].textContent).toContain('HTTP 503')
+    expect(rows[3].textContent).not.toContain('实际回复')
+    wrapper.unmount()
+  })
   it('连续时长超过一天，每分钟本地更新；当前非匹配或停用时隐藏', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-03T02:05:00Z'))

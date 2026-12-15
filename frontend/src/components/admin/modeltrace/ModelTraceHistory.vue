@@ -69,7 +69,11 @@ watch(() => [props.show, props.accountId] as const, ([show]) => {
             <td class="p-2">{{ item.protocol === 'bps' ? 'BPS' : item.protocol === 'text' ? t('modeltrace.protocolText') : item.protocol === 'image' ? t('modeltrace.protocolImage') : 'Codex' }}</td>
             <td class="break-all p-2">{{ item.model }}</td><td class="break-all p-2">{{ item.expected_model }}</td>
             <td class="p-2" :class="item.verdict === 'matched' ? 'text-green-600' : item.status === 'pending' ? 'text-gray-500' : 'text-red-600'">
-              <template v-if="item.status === 'success'">
+              <template v-if="item.actual_reply != null">
+                {{ t('modeltrace.mismatched') }}
+                <div class="mt-1 max-h-48 min-w-40 max-w-sm overflow-y-auto whitespace-pre-wrap break-words text-gray-900 [overflow-wrap:anywhere] dark:text-gray-100"><span class="text-gray-500 dark:text-gray-400">{{ t('modeltrace.actualReply') }}: </span>{{ item.actual_reply.trim() ? item.actual_reply : t('modeltrace.emptyReply') }}</div>
+              </template>
+              <template v-else-if="item.status === 'success'">
                 {{ t(`modeltrace.${item.verdict === 'unknown' ? 'uncertain' : item.verdict}`) }} · {{ item.prediction }} {{ (item.probability * 100).toFixed(1) }}%
               </template>
               <template v-else>{{ t('modeltrace.failed') }} · {{ item.error || '—' }}</template>

@@ -182,9 +182,11 @@ type ModelTraceResult struct {
 	Candidates     []modeltrace.Candidate `json:"candidates,omitempty"`
 	Samples        []ModelTraceSample     `json:"samples,omitempty"`
 	Error          string                 `json:"error,omitempty"`
-	BankVersion    string                 `json:"bank_version"`
-	StartedAt      time.Time              `json:"started_at"`
-	FinishedAt     time.Time              `json:"finished_at"`
+	// 仅文字探测已完成但未命中时记录；空串表示空回复，nil 表示没有可展示的回复。
+	ActualReply *string   `json:"actual_reply,omitempty"`
+	BankVersion string    `json:"bank_version"`
+	StartedAt   time.Time `json:"started_at"`
+	FinishedAt  time.Time `json:"finished_at"`
 }
 type ModelTraceDetail struct {
 	ModelTraceResult
@@ -211,6 +213,12 @@ func modelTraceSummary(cfg ModelTraceSettings, results []ModelTraceResult, runni
 		r, ok := byKey[t.key()]
 		if !ok {
 			r = ModelTraceResult{Protocol: t.Protocol, Model: t.Model, Status: "pending"}
+		}
+		// 列表只返回长回复的预览，探测历史保留完整内容。
+		const previewBytes = 1024
+		if r.ActualReply != nil && len(*r.ActualReply) > previewBytes {
+			preview := truncateUTF8(*r.ActualReply, previewBytes) + "…"
+			r.ActualReply = &preview
 		}
 		d := ModelTraceDetail{ModelTraceResult: r, Expected: t.ExpectedModel(), Verdict: "unknown"}
 		d.Verdict = ModelTraceVerdict(r, d.Expected)
