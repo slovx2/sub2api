@@ -163,8 +163,9 @@ func (r *modelTraceRepository) Save(ctx context.Context, result service.ModelTra
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	// 旧代次的结果保留当次预期的历史，但不能重建已被配置变更清除的连续段。
-	if err == nil {
+	// 旧代次的结果保留当次预期的历史，但不能重建已被配置变更清除的连续段；
+	// 非 overload 的 HTTP 503 仅记录历史与最新结果，保留连续匹配起点与文字确认状态不变。
+	if err == nil && !service.ModelTraceIsNonOverload503(result) {
 		since = service.ModelTraceNextMatchedSince(since, result, expected)
 		var pending *bool
 		var pendingAt *time.Time

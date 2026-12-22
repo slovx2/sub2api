@@ -98,16 +98,18 @@ func isOpenAIOAuthOverloadError(statusCode int, upstreamMsg string, responseBody
 	if statusCode == 529 || isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
 		return true
 	}
-	if strings.Contains(strings.ToLower(strings.TrimSpace(upstreamMsg)), "overloaded") {
+	lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
+	if strings.Contains(lowerMsg, "overloaded") || strings.Contains(lowerMsg, "slow_down") {
 		return true
 	}
 	if len(responseBody) == 0 {
 		return false
 	}
 	if !gjson.ValidBytes(responseBody) {
-		return strings.Contains(strings.ToLower(string(responseBody)), "overloaded")
+		lowerBody := strings.ToLower(string(responseBody))
+		return strings.Contains(lowerBody, "overloaded") || strings.Contains(lowerBody, "slow_down")
 	}
-	for _, path := range []string{"error.code", "response.error.code", "code"} {
+	for _, path := range []string{"error.code", "response.error.code", "code", "error.type", "response.error.type", "type"} {
 		code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, path).String()))
 		if code == "overloaded" || code == "overloaded_error" || code == "server_is_overloaded" || code == "slow_down" {
 			return true

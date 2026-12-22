@@ -285,3 +285,117 @@ data: {"type":"response.completed"}
 	require.Contains(t, string(raw), "叮咚鸡")
 	require.NotContains(t, string(raw), "大狗叫")
 }
+
+func TestModelTraceTransportOverloadClassification(t *testing.T) {
+	cases := []struct {
+		name         string
+		status       int
+		body         string
+		wantOverload bool
+		wantErr      string
+	}{
+		{
+			name:         "503空响应体为非overload",
+			status:       http.StatusServiceUnavailable,
+			body:         "",
+			wantOverload: false,
+			wantErr:      "HTTP 503",
+		},
+		{
+			name:         "503代理并发满槽JSON为非overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"service_unavailable","message":"proxy concurrency limit reached"}}`,
+			wantOverload: false,
+			wantErr:      "HTTP 503",
+		},
+		{
+			name:         "503网关排队HTML为非overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `<html><body>503 Service Temporarily Unavailable</body></html>`,
+			wantOverload: false,
+			wantErr:      "HTTP 503",
+		},
+		{
+			name:         "503携带server_is_overloaded为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"server_is_overloaded","message":"please try again"}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503携带overloaded_error code为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"overloaded_error","message":"busy"}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503携带overloaded_error type为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"type":"overloaded_error","message":"busy"}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503携带overloaded code为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"overloaded"}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503携带slow_down为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"code":"slow_down","message":"please slow down"}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503携带容量降载文案为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `{"error":{"message":"Our servers are currently overloaded. Please try again later."}}`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503纯文本overloaded为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `Server is overloaded, retry later`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "503纯文本slow_down为overload",
+			status:       http.StatusServiceUnavailable,
+			body:         `slow_down`,
+			wantOverload: true,
+			wantErr:      "HTTP 503 (overloaded)",
+		},
+		{
+			name:         "529空响应体仍为overload",
+			status:       529,
+			body:         "",
+			wantOverload: true,
+			wantErr:      "HTTP 529 (overloaded)",
+		},
+	}
+
+	for _, protocol := range []string{"codex", "text"} {
+		for _, tc := range cases {
+			t.Run(protocol+"/"+tc.name, func(t *testing.T) {
+				account := probeTestAccount()
+				before, _ := json.Marshal(account)
+				upstream := &probeHTTP{status: tc.status, body: tc.body}
+				transport := NewOpenAIProbeTransport(upstream, nil, nil)
+
+				reply, err := transport.Call(context.Background(), account, protocol, "gpt-6.3-astra", "叮咚鸡")
+				require.EqualError(t, err, tc.wantErr)
+				require.Equal(t, tc.status, reply.Status)
+				require.Equal(t, tc.wantOverload, reply.Overload)
+
+				after, _ := json.Marshal(account)
+				require.JSONEq(t, string(before), string(after))
+			})
+		}
+	}
+}

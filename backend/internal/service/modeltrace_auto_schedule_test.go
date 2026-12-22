@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
 
@@ -445,4 +447,349 @@ func TestModelTraceTextMismatchPreviewAndHistory(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &history))
 		require.Equal(t, &text, history.ActualReply)
 	}
+}
+
+func modelTrace503NonOverload(protocol, model string) ModelTraceResult {
+	return ModelTraceResult{
+		AccountID: 42,
+		Protocol:  protocol,
+		Model:     model,
+		Status:    "error",
+		Error:     "HTTP 503",
+		Samples:   []ModelTraceSample{{HTTPStatus: 503, Error: "HTTP 503"}},
+	}
+}
+
+func modelTrace503Overload(protocol, model string) ModelTraceResult {
+	return ModelTraceResult{
+		AccountID: 42,
+		Protocol:  protocol,
+		Model:     model,
+		Status:    "error",
+		Error:     "HTTP 503 (overloaded)",
+		Samples:   []ModelTraceSample{{HTTPStatus: 503, Overload: true, Error: "HTTP 503 (overloaded)"}},
+	}
+}
+
+func modelTrace529Overload(protocol, model string) ModelTraceResult {
+	return ModelTraceResult{
+		AccountID: 42,
+		Protocol:  protocol,
+		Model:     model,
+		Status:    "error",
+		Error:     "HTTP 529 (overloaded)",
+		Samples:   []ModelTraceSample{{HTTPStatus: 529, Overload: true, Error: "HTTP 529 (overloaded)"}},
+	}
+}
+
+func TestModelTraceAutoSchedule503VsOverload(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	codexTargets := []ModelTraceTarget{{Protocol: "codex", Model: model, Expected: "gpt-6-astra"}}
+	multiTargets := []ModelTraceTarget{{Protocol: "codex", Model: "a"}, {Protocol: "codex", Model: "b", Expected: "c"}}
+	off := false
+
+	t.Run("判定口径区分普通503与overload及真实不匹配", func(t *testing.T) {
+		require.Nil(t, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{modelTrace503NonOverload("codex", model)}))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{modelTrace503Overload("codex", model)}))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{modelTrace529Overload("codex", model)}))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{modelTraceScored("codex", model, "other", .99)}))
+
+		// 多目标：一个匹配一个非 overload 503 时保持现状（不关也不误开）；
+		// 一个非 overload 503 另一个真实不匹配时仍关闭调度。
+		matchA := modelTraceScored("codex", "a", "a", .99)
+		mismatchB := modelTraceScored("codex", "b", "other", .99)
+		require.Nil(t, modelTraceAutoSchedule(multiTargets, []ModelTraceResult{matchA, modelTrace503NonOverload("codex", "b")}))
+		require.Equal(t, &off, modelTraceAutoSchedule(multiTargets, []ModelTraceResult{modelTrace503NonOverload("codex", "a"), mismatchB}))
+	})
+
+	t.Run("混合样本场景边界判定", func(t *testing.T) {
+		// 2 个有效样本 + 4 个普通 503：仅因非 overload 503 未凑齐样本，保持调度不变。
+		partial503 := ModelTraceResult{
+			AccountID: 42, Protocol: "codex", Model: model, Status: "error", Error: "HTTP 503",
+			Samples: []ModelTraceSample{
+				{HTTPStatus: 200},
+				{HTTPStatus: 200},
+				{HTTPStatus: 503, Error: "HTTP 503"},
+				{HTTPStatus: 503, Error: "HTTP 503"},
+			},
+		}
+		require.True(t, ModelTraceIsNonOverload503(partial503))
+		require.Nil(t, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{partial503}))
+
+		// 普通 503 混入 overload 503：必须按 overload 关闭调度。
+		mixedOverload := ModelTraceResult{
+			AccountID: 42, Protocol: "codex", Model: model, Status: "error", Error: "HTTP 503 (overloaded)",
+			Samples: []ModelTraceSample{
+				{HTTPStatus: 503, Error: "HTTP 503"},
+				{HTTPStatus: 503, Overload: true, Error: "HTTP 503 (overloaded)"},
+			},
+		}
+		require.False(t, ModelTraceIsNonOverload503(mixedOverload))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{mixedOverload}))
+
+		// 普通 503 混入 403 或 200 有效数字不足：不豁免，仍关闭调度。
+		mixed403 := ModelTraceResult{
+			AccountID: 42, Protocol: "codex", Model: model, Status: "error", Error: "HTTP 403",
+			Samples: []ModelTraceSample{
+				{HTTPStatus: 503, Error: "HTTP 503"},
+				{HTTPStatus: 403, Error: "HTTP 403"},
+			},
+		}
+		require.False(t, ModelTraceIsNonOverload503(mixed403))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{mixed403}))
+
+		mixedBadDigits := ModelTraceResult{
+			AccountID: 42, Protocol: "codex", Model: model, Status: "error", Error: "HTTP 503",
+			Samples: []ModelTraceSample{
+				{HTTPStatus: 200, Error: "有效数字不足"},
+				{HTTPStatus: 503, Error: "HTTP 503"},
+			},
+		}
+		require.False(t, ModelTraceIsNonOverload503(mixedBadDigits))
+		require.Equal(t, &off, modelTraceAutoSchedule(codexTargets, []ModelTraceResult{mixedBadDigits}))
+	})
+
+	t.Run("经真实OpenAIProbeTransport贯通到applyAutoSchedule", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			protocol    string
+			accountType string
+			status      int
+			body        string
+			before      bool
+			wantAfter   bool
+			wantWrites  []bool
+			wantCalls   int
+		}{
+			{
+				name:        "codex代理并发满503保持可调度",
+				protocol:    "codex",
+				accountType: AccountTypeAPIKey,
+				status:      503,
+				body:        `{"error":{"code":"service_unavailable","message":"proxy concurrency full"}}`,
+				before:      true,
+				wantAfter:   true,
+				wantWrites:  nil,
+				wantCalls:   len(modeltrace.Challenges),
+			},
+			{
+				name:        "codex普通503不误开已关闭账号",
+				protocol:    "codex",
+				accountType: AccountTypeOAuth,
+				status:      503,
+				body:        `gateway queue full`,
+				before:      false,
+				wantAfter:   false,
+				wantWrites:  nil,
+				wantCalls:   len(modeltrace.Challenges),
+			},
+			{
+				name:        "codex携带server_is_overloaded的503立即停止并关闭调度",
+				protocol:    "codex",
+				accountType: AccountTypeOAuth,
+				status:      503,
+				body:        `{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded."}}`,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+			{
+				name:        "codex携带overloaded_error的503关闭调度",
+				protocol:    "codex",
+				accountType: AccountTypeAPIKey,
+				status:      503,
+				body:        `{"error":{"type":"overloaded_error","message":"overloaded"}}`,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+			{
+				name:        "codex携带slow_down的503关闭调度",
+				protocol:    "codex",
+				accountType: AccountTypeOAuth,
+				status:      503,
+				body:        `{"error":{"code":"slow_down"}}`,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+			{
+				name:        "codex 529 overload立即停止并关闭调度",
+				protocol:    "codex",
+				accountType: AccountTypeOAuth,
+				status:      529,
+				body:        ``,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+			{
+				name:        "text代理满槽503保持可调度",
+				protocol:    "text",
+				accountType: AccountTypeAPIKey,
+				status:      503,
+				body:        `{"error":{"message":"upstream gateway busy"}}`,
+				before:      true,
+				wantAfter:   true,
+				wantWrites:  nil,
+				wantCalls:   1,
+			},
+			{
+				name:        "text携带overload的503仍按失败关闭调度",
+				protocol:    "text",
+				accountType: AccountTypeOAuth,
+				status:      503,
+				body:        `{"error":{"code":"server_is_overloaded"}}`,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+			{
+				name:        "text 529仍按失败关闭调度",
+				protocol:    "text",
+				accountType: AccountTypeOAuth,
+				status:      529,
+				body:        ``,
+				before:      true,
+				wantAfter:   false,
+				wantWrites:  []bool{false},
+				wantCalls:   1,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a := *probeTestAccount()
+				a.Type = tc.accountType
+				a.Schedulable = tc.before
+				if a.Type == AccountTypeAPIKey {
+					a.Credentials = map[string]any{"api_key": "bridge", "base_url": "https://example.org/v1"}
+				}
+				svc, _, cfg := modelTraceReviewService(t, a)
+				cfg.Targets = []ModelTraceTarget{{Protocol: tc.protocol, Model: model, Expected: "gpt-6-astra"}}
+				if tc.protocol == "text" {
+					cfg.Targets[0].Expected = ""
+				}
+				cfg.DefaultProtocol = tc.protocol
+				cfg.AutoScheduleAccountIDs = []int64{a.ID}
+				require.NoError(t, svc.settings.SaveModelTraceSettings(context.Background(), cfg))
+
+				var calls int
+				upstream := &probeCountingHTTP{
+					probeHTTP: probeHTTP{status: tc.status, body: tc.body},
+					calls:     &calls,
+				}
+				svc.caller = NewOpenAIProbeTransport(upstream, nil, &OpenAIGatewayService{})
+
+				res := svc.probe(context.Background(), a.ID, cfg.Targets[0])
+				require.Equal(t, tc.wantCalls, calls)
+				svc.applyAutoSchedule(context.Background(), a.ID, []ModelTraceResult{res})
+
+				reader := svc.accounts.(*modelTraceMultiAccounts)
+				require.Equal(t, tc.wantWrites, reader.schedules)
+				require.Equal(t, tc.wantAfter, reader.accounts[0].Schedulable)
+			})
+		}
+	})
+}
+
+type probeCountingHTTP struct {
+	probeHTTP
+	calls *int
+}
+
+func (p *probeCountingHTTP) Do(req *http.Request, proxy string, id int64, n int) (*http.Response, error) {
+	if p.calls != nil {
+		*p.calls++
+	}
+	return p.probeHTTP.Do(req, proxy, id, n)
+}
+
+func (p *probeCountingHTTP) DoWithTLS(req *http.Request, proxy string, id int64, n int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	return p.Do(req, proxy, id, n)
+}
+
+func TestModelTrace503PreservesTextConfirmationStreakAndSummary(t *testing.T) {
+	yes, no := true, false
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	pendingAt := now.Add(-3 * time.Minute)
+	textTarget := ModelTraceTarget{Protocol: "text", Model: "gpt-6.3-astra"}
+	codexTarget := ModelTraceTarget{Protocol: "codex", Model: "gpt-6.3-astra", Expected: "gpt-6-astra"}
+
+	t.Run("text已确认匹配遇非overload503不触发复测且保留有效态与连续时长", func(t *testing.T) {
+		r := modelTrace503NonOverload("text", textTarget.Model)
+		r.StartedAt, r.FinishedAt = now, now.Add(time.Second)
+		r.MatchedSince, r.StreakExpected = &old, textTarget.ExpectedModel()
+
+		r.confirmText(ModelTraceProbeSnapshot{ConfirmedMatch: &yes})
+		require.False(t, r.Recheck)
+		require.Equal(t, &yes, r.ConfirmedMatch)
+		require.Nil(t, modelTraceAutoSchedule([]ModelTraceTarget{textTarget}, []ModelTraceResult{r}))
+		require.Equal(t, &old, ModelTraceNextMatchedSince(&old, r, textTarget.ExpectedModel()))
+
+		cfg := DefaultModelTraceSettings()
+		cfg.Enabled, cfg.AccountMode = true, "all"
+		cfg.Targets = []ModelTraceTarget{textTarget}
+		summary := modelTraceSummary(cfg, []ModelTraceResult{r}, false)
+		require.Equal(t, 1, summary.Matched)
+		require.Zero(t, summary.Mismatched)
+		require.Equal(t, "matched", summary.Details[0].Verdict)
+		require.Equal(t, &old, summary.Details[0].MatchedSince)
+	})
+
+	t.Run("text待复测不匹配期间遇非overload503不得误确认不匹配", func(t *testing.T) {
+		r := modelTrace503NonOverload("text", textTarget.Model)
+		r.StartedAt, r.FinishedAt = now, now.Add(time.Second)
+
+		r.confirmText(ModelTraceProbeSnapshot{ConfirmedMatch: &yes, PendingMatch: &no, PendingAt: &pendingAt})
+		require.False(t, r.Recheck)
+		require.Equal(t, &yes, r.ConfirmedMatch)
+		require.Nil(t, modelTraceAutoSchedule([]ModelTraceTarget{textTarget}, []ModelTraceResult{r}))
+	})
+
+	t.Run("text待复测不匹配期间遇overload503或529仍确认不匹配并关闭调度", func(t *testing.T) {
+		for _, r := range []ModelTraceResult{
+			modelTrace503Overload("text", textTarget.Model),
+			modelTrace529Overload("text", textTarget.Model),
+		} {
+			r.StartedAt, r.FinishedAt = now, now.Add(time.Second)
+			r.confirmText(ModelTraceProbeSnapshot{ConfirmedMatch: &yes, PendingMatch: &no, PendingAt: &pendingAt})
+			require.False(t, r.Recheck)
+			require.Equal(t, &no, r.ConfirmedMatch)
+			require.Equal(t, &no, modelTraceAutoSchedule([]ModelTraceTarget{textTarget}, []ModelTraceResult{r}))
+			require.Nil(t, ModelTraceNextMatchedSince(&old, r, textTarget.ExpectedModel()))
+		}
+	})
+
+	t.Run("codex非overload503保留连续起点且不误计入mismatched，overload清空并计入mismatched", func(t *testing.T) {
+		cfg := DefaultModelTraceSettings()
+		cfg.Enabled, cfg.AccountMode = true, "all"
+		cfg.Targets = []ModelTraceTarget{codexTarget}
+
+		nonOverload := modelTrace503NonOverload("codex", codexTarget.Model)
+		nonOverload.FinishedAt = now
+		require.Equal(t, "unknown", ModelTraceVerdict(nonOverload, codexTarget.ExpectedModel()))
+		require.Equal(t, &old, ModelTraceNextMatchedSince(&old, nonOverload, codexTarget.ExpectedModel()))
+		s := modelTraceSummary(cfg, []ModelTraceResult{nonOverload}, false)
+		require.Zero(t, s.Matched)
+		require.Zero(t, s.Mismatched)
+		require.Equal(t, "pending", s.Details[0].Verdict)
+
+		for _, overload := range []ModelTraceResult{
+			modelTrace503Overload("codex", codexTarget.Model),
+			modelTrace529Overload("codex", codexTarget.Model),
+		} {
+			overload.FinishedAt = now
+			require.Equal(t, "mismatched", ModelTraceVerdict(overload, codexTarget.ExpectedModel()))
+			require.Nil(t, ModelTraceNextMatchedSince(&old, overload, codexTarget.ExpectedModel()))
+			s := modelTraceSummary(cfg, []ModelTraceResult{overload}, false)
+			require.Zero(t, s.Matched)
+			require.Equal(t, 1, s.Mismatched)
+			require.Equal(t, "mismatched", s.Details[0].Verdict)
+		}
+	})
 }
