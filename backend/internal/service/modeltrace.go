@@ -206,6 +206,7 @@ func (s *SettingService) SaveModelTraceSettings(ctx context.Context, cfg ModelTr
 type ModelTraceSample struct {
 	modeltrace.Diagnostic
 	HTTPStatus int    `json:"http_status"`
+	Overload   bool   `json:"overload,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 type ModelTraceResult struct {
@@ -264,7 +265,7 @@ func modelTraceSummary(cfg ModelTraceSettings, results []ModelTraceResult, runni
 		}
 		d := ModelTraceDetail{ModelTraceResult: r, Expected: t.ExpectedModel(), Verdict: "unknown"}
 		d.Verdict = ModelTraceVerdict(r, d.Expected)
-		if r.Recheck {
+		if r.Recheck || ModelTraceIsNonOverload503(r) {
 			d.Verdict = "pending"
 			if r.ConfirmedMatch != nil {
 				if *r.ConfirmedMatch {

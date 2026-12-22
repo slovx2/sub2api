@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -26,8 +27,36 @@ func (s ModelTraceSettings) ActiveTarget(id int64, protocol, model string) (Mode
 // modelTraceMinProbability 是计入匹配所需的置信度下限，最高概率必须严格大于它。
 const modelTraceMinProbability = .6
 
+// ModelTraceIsNonOverload503 判断本次探测失败是否仅由非 overload 的 HTTP 503 引起
+// （例如上游代理并发满槽、网关排队）。此类瞬时 503 不代表模型不匹配或账号过载风控，
+// 既不应自动关闭账号调度，也不应误清历史连续匹配态或推进文字探测确认状态；
+// 一旦命中 overload（HTTP 529、样本标记 Overload 或错误命中 isOpenAIOAuthOverloadError），
+// 均返回 false 并按既有失败口径关闭调度。
+func ModelTraceIsNonOverload503(r ModelTraceResult) bool {
+	if r.Status != "error" || len(r.Samples) == 0 {
+		return false
+	}
+	if isOpenAIOAuthOverloadError(0, r.Error, nil) {
+		return false
+	}
+	has503 := false
+	for _, sample := range r.Samples {
+		if sample.Overload || isOpenAIOAuthOverloadError(sample.HTTPStatus, sample.Error, nil) {
+			return false
+		}
+		if sample.Error == "" {
+			continue
+		}
+		if sample.HTTPStatus != http.StatusServiceUnavailable {
+			return false
+		}
+		has503 = true
+	}
+	return has503
+}
+
 func ModelTraceVerdict(r ModelTraceResult, expected string) string {
-	if r.Status == "pending" {
+	if r.Status == "pending" || ModelTraceIsNonOverload503(r) {
 		return "unknown"
 	}
 	// 请求失败、样本不足等无法判定状态统一按不匹配处理。
@@ -44,7 +73,7 @@ func ModelTraceVerdict(r ModelTraceResult, expected string) string {
 }
 
 // modelTraceAutoSchedule 沿用连续匹配的口径聚合一轮结果：任一目标不匹配、低置信度或无法判定（请求失败/样本不足）
-// 即关闭调度，当前目标全部匹配才打开；只有缺少目标结果时返回 nil，保持现状。
+// 即关闭调度，当前目标全部匹配才打开；缺少目标结果或仅遇非 overload 的 HTTP 503 时返回 nil，保持现状。
 func modelTraceAutoSchedule(targets []ModelTraceTarget, round []ModelTraceResult) *bool {
 	byKey := map[string]ModelTraceResult{}
 	for _, r := range round {
@@ -56,7 +85,7 @@ func modelTraceAutoSchedule(targets []ModelTraceTarget, round []ModelTraceResult
 	matched := 0
 	for _, t := range targets {
 		r, ok := byKey[t.key()]
-		if !ok || r.Status == "pending" {
+		if !ok || r.Status == "pending" || ModelTraceIsNonOverload503(r) {
 			continue
 		}
 		if ModelTraceVerdict(r, t.ExpectedModel()) != "matched" {
@@ -82,9 +111,9 @@ func modelTraceCanOpen(a *Account, now time.Time) bool {
 }
 
 // 无法判定（请求失败/样本不足）、低置信度和明确不匹配均等同于不匹配，中断连续匹配段；
-// 仅待探测（pending）不改动起点。
+// 待探测（pending）、待复测（Recheck）和非 overload 的 HTTP 503 不改动起点。
 func ModelTraceNextMatchedSince(previous *time.Time, r ModelTraceResult, expected string) *time.Time {
-	if r.Status == "pending" || r.Recheck {
+	if r.Status == "pending" || r.Recheck || ModelTraceIsNonOverload503(r) {
 		return previous
 	}
 	if ModelTraceVerdict(r, expected) != "matched" {
@@ -110,10 +139,14 @@ const (
 	textRecheckInterval = 2 * time.Minute
 )
 
-// 只在定时任务中确认。首次和反向结果先记录一次，复测恢复原状态则撤销待确认。
+// 只在定时任务中确认。首次和反向结果先记录一次，复测恢复原状态则撤销待确认；
+// 非 overload 的 HTTP 503 保持历史确认态且不触发状态反转。
 func (r *ModelTraceResult) confirmText(snapshot ModelTraceProbeSnapshot) {
-	matched := ModelTraceVerdict(*r, modelTraceTextExpected) == "matched"
 	r.ConfirmedMatch = snapshot.ConfirmedMatch
+	if ModelTraceIsNonOverload503(*r) {
+		return
+	}
+	matched := ModelTraceVerdict(*r, modelTraceTextExpected) == "matched"
 	if r.ConfirmedMatch != nil && *r.ConfirmedMatch == matched {
 		return
 	}

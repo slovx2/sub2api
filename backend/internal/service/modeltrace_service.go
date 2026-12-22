@@ -483,7 +483,7 @@ func (s *ModelTraceService) probeText(parent context.Context, id int64, model st
 				result.Error = "回复未包含「" + modelTraceTextExpected + "」"
 			}
 		}
-		result.Samples = []ModelTraceSample{{HTTPStatus: reply.Status, Error: result.Error}}
+		result.Samples = []ModelTraceSample{{HTTPStatus: reply.Status, Overload: reply.Overload, Error: result.Error}}
 	}
 	if ctx.Err() != nil && result.Status != "success" {
 		result.Error = "探测超时或已取消"
@@ -519,7 +519,7 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 		reply, err := s.caller.Call(requestCtx, account, target.Protocol, target.Model, challenge.Prompt)
 		stop()
 		result.UpstreamModel = reply.UpstreamModel
-		sample := ModelTraceSample{HTTPStatus: reply.Status}
+		sample := ModelTraceSample{HTTPStatus: reply.Status, Overload: reply.Overload}
 		output := modeltrace.Output{Text: reply.Text, Expected: challenge.Expected}
 		if err != nil {
 			sample.Error = err.Error()
@@ -536,7 +536,7 @@ func (s *ModelTraceService) probe(parent context.Context, id int64, target Model
 			result.Error = sample.Error
 		}
 		var credentialError modelTraceCredentialError
-		if errors.As(err, &credentialError) || reply.Status == 401 || reply.Status == 403 || reply.Status == 429 {
+		if errors.As(err, &credentialError) || reply.Status == 401 || reply.Status == 403 || reply.Status == 429 || reply.Overload || isOpenAIOAuthOverloadError(reply.Status, sample.Error, nil) {
 			break
 		}
 	}

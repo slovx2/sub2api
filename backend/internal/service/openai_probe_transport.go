@@ -54,6 +54,7 @@ type ProbeReply struct {
 	Text          string
 	Status        int
 	UpstreamModel string
+	Overload      bool
 }
 
 // 凭证错误无法通过重复挑战恢复，直接结束当前组合。
@@ -192,6 +193,14 @@ func (p *OpenAIProbeTransport) Call(ctx context.Context, account *Account, proto
 	defer resp.Body.Close()
 	reply.Status = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
+		var errBody []byte
+		if resp.Body != nil {
+			errBody, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		}
+		reply.Overload = isOpenAIOAuthOverloadError(resp.StatusCode, "", errBody)
+		if reply.Overload {
+			return reply, fmt.Errorf("HTTP %d (overloaded)", resp.StatusCode)
+		}
 		return reply, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	reply.Text, err = readProbeResponse(resp.Body)
