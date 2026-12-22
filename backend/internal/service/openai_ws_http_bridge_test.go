@@ -1189,6 +1189,18 @@ func TestProxyOpenAIWSHTTPBridgeTurnBareErrorFollowedByCompletedUsesCompleted(t 
 
 func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataAndRelaysKeepaliveBeforeCapacityFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Run(AccountTypeOAuth, func(t *testing.T) {
+		failoverErr := testWSHTTPBridgeKeepaliveBeforeCapacityFailover(t, AccountTypeOAuth)
+		require.False(t, failoverErr.RetryableOnSameAccount)
+	})
+	t.Run(AccountTypeAPIKey, func(t *testing.T) {
+		failoverErr := testWSHTTPBridgeKeepaliveBeforeCapacityFailover(t, AccountTypeAPIKey)
+		require.True(t, failoverErr.RetryableOnSameAccount)
+	})
+}
+
+func testWSHTTPBridgeKeepaliveBeforeCapacityFailover(t *testing.T, accountType string) *UpstreamFailoverError {
+	t.Helper()
 	preamble := strings.Join([]string{
 		`data: {"type":"response.created","response":{"id":"resp_shed"}}`,
 		"",
@@ -1224,7 +1236,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataAndRelaysKeepaliveBeforeCapaci
 		Body:       reader,
 	}}
 	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
-	account := &Account{ID: 12, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
+	account := &Account{ID: 12, Platform: PlatformOpenAI, Type: accountType, Concurrency: 1}
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -1247,10 +1259,10 @@ func TestProxyOpenAIWSHTTPBridgeTurnStagesMetadataAndRelaysKeepaliveBeforeCapaci
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
-	require.True(t, failoverErr.RetryableOnSameAccount)
 	require.True(t, failoverErr.RequestScopedTransient)
 	require.Len(t, writes, 1)
 	require.JSONEq(t, `{"type":"keepalive"}`, string(writes[0]))
+	return failoverErr
 }
 
 func TestProxyOpenAIWSHTTPBridgeTurnDoesNotReplayCapacityAfterSemanticOutput(t *testing.T) {
